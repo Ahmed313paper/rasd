@@ -24,6 +24,8 @@ import kotlin.math.roundToLong
  */
 object YouTubeDirectExtractor {
 
+    private data class CandidateVideo(val stream: VideoStream, val isProgressive: Boolean)
+
     private val initLock = Any()
 
     @Volatile
@@ -166,8 +168,6 @@ object YouTubeDirectExtractor {
         } ?: 0L
 
         // Combine progressive + adaptive video streams grouped by normalized tier = min(w, h)
-        data class CandidateVideo(val stream: VideoStream, val isProgressive: Boolean)
-
         val candidates = mutableListOf<CandidateVideo>()
         info.videoStreams.orEmpty()
             .filter { !it.content.isNullOrBlank() }

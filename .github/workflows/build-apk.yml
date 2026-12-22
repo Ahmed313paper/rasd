@@ -134,12 +134,40 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           IS_RELEASE_TAG: ${{ steps.ver.outputs.is_release_tag }}
         run: |
+          set -o pipefail
           chmod +x gradlew
           if [ "$IS_RELEASE_TAG" = "true" ]; then
-            ./gradlew assembleRelease --no-daemon
+            ./gradlew assembleRelease --no-daemon 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
           else
-            ./gradlew assembleDebug --no-daemon
+            ./gradlew assembleDebug --no-daemon 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
           fi
+
+      - name: Surface Gradle/Kotlin failure details in Job Summary
+        if: failure()
+        run: |
+          LOG_FILE="$RUNNER_TEMP/gradle-build.log"
+          if [ -f "$LOG_FILE" ]; then
+            {
+              echo "### Gradle / Kotlin Build Failure Details"
+              echo '```text'
+              grep -E '^(e: |error:|FAILURE:|What went wrong|Execution failed for task|Unresolved reference|Could not resolve|Caused by:)' "$LOG_FILE" | head -n 60 || true
+              echo "--- Last 60 lines of gradle-build.log ---"
+              tail -n 60 "$LOG_FILE"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -E '^e: ' "$LOG_FILE" | head -n 10 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
+
+      - name: Upload Gradle failure log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gradle-build-log
+          path: ${{ runner.temp }}/gradle-build.log
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Clean up decoded keystore
         if: always()

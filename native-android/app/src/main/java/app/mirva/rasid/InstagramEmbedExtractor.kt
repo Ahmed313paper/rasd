@@ -118,14 +118,14 @@ object InstagramEmbedExtractor {
         rawKind: String
     ): AnalyzedMedia? {
         val videoUrl = (
-            Regex(""""video_url"\s*:\s*"(https?:[^"]+)"""").find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("""<video[^>]+src="(https?:[^"]+)"""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("""property="og:video(?::secure_url)?"[^>]+content="(https?:[^"]+)"""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+            Regex("\"video_url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
+                ?: Regex("<video[^>]+src=\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+                ?: Regex("property=\"og:video(?::secure_url)?\"[^>]+content=\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
             )?.let { unescapeUrl(it) }
 
         val thumbUrl = (
-            Regex(""""display_url"\s*:\s*"(https?:[^"]+)"""").find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("""property="og:image"[^>]+content="(https?:[^"]+)"""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+            Regex("\"display_url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
+                ?: Regex("property=\"og:image\"[^>]+content=\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
             )?.let { unescapeUrl(it) }
 
         if (videoUrl.isNullOrBlank()) {
@@ -134,13 +134,13 @@ object InstagramEmbedExtractor {
         }
 
         val author = (
-            Regex(""""username"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("""class="UsernameText"[^>]*>([^<]+)<""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+            Regex("\"username\"\\s*:\\s*\"([^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
+                ?: Regex("class=\"UsernameText\"[^>]*>([^<]+)<", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
             )?.trim()?.ifBlank { "Instagram" } ?: "Instagram"
 
         val rawCaption = (
-            Regex(""""edge_media_to_caption"\s*:\s*\{\s*"edges"\s*:\s*\[\s*\{\s*"node"\s*:\s*\{\s*"text"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("""class="Caption"[^>]*>([\s\S]*?)</div>""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+            Regex("\"edge_media_to_caption\"\\s*:\\s*\\{\\s*\"edges\"\\s*:\\s*\\[\\s*\\{\\s*\"node\"\\s*:\\s*\\{\\s*\"text\"\\s*:\\s*\"([^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
+                ?: Regex("class=\"Caption\"[^>]*>([\\s\\S]*?)</div>", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
             )
             ?.replace(Regex("<[^>]+>"), " ")
             ?.replace("\\n", " ")
@@ -156,7 +156,7 @@ object InstagramEmbedExtractor {
             "Instagram · @$author"
         }
 
-        val dimMatch = Regex(""""dimensions"\s*:\s*\{\s*"height"\s*:\s*(\d+)\s*,\s*"width"\s*:\s*(\d+)""").find(html)
+        val dimMatch = Regex("\"dimensions\"\\s*:\\s*\\{\\s*\"height\"\\s*:\\s*(\\d+)\\s*,\\s*\"width\"\\s*:\\s*(\\d+)").find(html)
         val height = dimMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
         val width = dimMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
         val tier = when {
