@@ -232,14 +232,16 @@ object RasidEngine {
         }
 
         val platform = detectPlatform(cleanUrl)
+        var layer1Diag: String? = null
 
         // Layer 1A: Fast No-Login Instagram Embed Extractor (zero Python startup)
         if (platform == "instagram") {
-            val igDirect = InstagramEmbedExtractor.tryExtract(rawUrl, cleanUrl)
-            if (igDirect != null) {
-                analysisCache[cleanUrl] = igDirect
-                return igDirect
+            val igOutcome = InstagramEmbedExtractor.tryExtractWithDiag(rawUrl, cleanUrl)
+            if (igOutcome.media != null) {
+                analysisCache[cleanUrl] = igOutcome.media
+                return igOutcome.media
             }
+            layer1Diag = igOutcome.diagnostic
         }
 
         // Layer 1B: Fast No-Login YouTube Extractor via NewPipeExtractor (zero Python startup)
@@ -293,7 +295,15 @@ object RasidEngine {
             }
         }
 
-        val info = YoutubeDL.getInstance().getInfo(request)
+        val info = try {
+            YoutubeDL.getInstance().getInfo(request)
+        } catch (l2Err: Throwable) {
+            val l2Msg = l2Err.message ?: l2Err.javaClass.simpleName
+            if (!layer1Diag.isNullOrBlank()) {
+                throw IllegalStateException("$layer1Diag | [L2] $l2Msg", l2Err)
+            }
+            throw l2Err
+        }
         val formats = buildParsedFormats(info)
         if (formats.isEmpty()) {
             throw IllegalStateException("No downloadable formats returned by yt-dlp for $cleanUrl")

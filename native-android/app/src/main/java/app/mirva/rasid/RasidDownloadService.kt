@@ -8,6 +8,10 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
@@ -15,6 +19,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import com.getcapacitor.JSObject
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -39,6 +44,7 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -56,6 +62,8 @@ import java.util.concurrent.atomic.AtomicLong
  *    thumbnail large icons, speed/ETA telemetry, and working Pause/Resume/Cancel actions.
  */
 class RasidDownloadService : Service() {
+
+    private class MuxException(message: String) : Exception(message)
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val concurrencyGate = Semaphore(MAX_CONCURRENT_DOWNLOADS)
@@ -267,6 +275,7 @@ class RasidDownloadService : Service() {
 
         serviceScope.launch {
             var lastLine = ""
+            var layer1Error: String? = null
             try {
                 concurrencyGate.withPermit {
                     if (!activeIds.contains(id)) return@withPermit
@@ -274,26 +283,46 @@ class RasidDownloadService : Service() {
                     val resolvedDir = resolveWritableDirectory(requestedDir)
                     val safeBase = title.replace(Regex("""[\\/:*?"<>|]+"""), "_").trim().take(64).ifBlank { id }
 
-                    // Fast Path: Layer 1 direct OkHttp streaming (parallel Range chunks + fallback to single stream)
+                    // Fast Path: Layer 1 direct OkHttp streaming (parallel Range chunks + fresh-URL retry + native mux)
                     if (directUrl.isNotBlank()) {
-                        try {
-                            val ext = if (mode == "audio") "m4a" else "mp4"
-                            val finalFile = File(resolvedDir, "$safeBase.$ext")
-                            if (audioUrl.isNotBlank() && mode != "audio") {
-                                downloadAdaptiveAndMux(id, title, platform, directUrl, audioUrl, finalFile)
-                            } else {
-                                downloadDirectSingle(id, title, platform, directUrl, finalFile)
-                            }
-                            return@withPermit
-                        } catch (directErr: Throwable) {
-                            if (!activeIds.contains(id)) {
-                                Log.i(RasidEngine.TAG, "[$id] Direct download stopped by user")
+                        val ext = if (mode == "audio") "m4a" else "mp4"
+                        val finalFile = File(resolvedDir, "$safeBase.$ext")
+                        var curVideoUrl = directUrl
+                        var curAudioUrl = audioUrl
+
+                        for (attempt in 1..2) {
+                            try {
+                                if (curAudioUrl.isNotBlank() && mode != "audio") {
+                                    downloadAdaptiveAndMux(id, title, platform, curVideoUrl, curAudioUrl, finalFile)
+                                } else {
+                                    downloadDirectSingle(id, title, platform, curVideoUrl, finalFile)
+                                }
                                 return@withPermit
+                            } catch (muxErr: MuxException) {
+                                // NEVER fall back to yt-dlp when video + audio are already downloaded!
+                                throw muxErr
+                            } catch (directErr: Throwable) {
+                                if (!activeIds.contains(id)) {
+                                    Log.i(RasidEngine.TAG, "[$id] Direct download stopped by user")
+                                    return@withPermit
+                                }
+                                val msg = directErr.message ?: directErr.javaClass.simpleName
+                                if (attempt == 1) {
+                                    Log.w(RasidEngine.TAG, "[$id] Layer 1 attempt 1 failed ($msg) -> refreshing Layer 1 URLs before fallback")
+                                    val refreshed = refreshLayer1Urls(url, platform, mode, formatId)
+                                    if (refreshed != null && refreshed.first.isNotBlank()) {
+                                        curVideoUrl = refreshed.first
+                                        curAudioUrl = refreshed.second.orEmpty()
+                                        continue
+                                    }
+                                }
+                                layer1Error = "[L1] $msg"
+                                Log.w(
+                                    RasidEngine.TAG,
+                                    "[$id] Layer 1 failed ($extractor): $msg -> falling back to Layer 2 yt-dlp"
+                                )
+                                break
                             }
-                            Log.w(
-                                RasidEngine.TAG,
-                                "[$id] Direct OkHttp failed ($extractor): ${directErr.message} -> falling back to yt-dlp"
-                            )
                         }
                     }
 
@@ -442,9 +471,17 @@ class RasidDownloadService : Service() {
                 if (!activeIds.contains(id)) {
                     Log.i(RasidEngine.TAG, "[$id] Stopped by user")
                 } else {
-                    val err = RasidEngine.recordError("download:$id", e, lastLine)
+                    val finalErr = if (e is MuxException) {
+                        val m = e.message ?: "[MUX] Muxing failed"
+                        RasidEngine.recordError("mux:$id", e)
+                        m
+                    } else {
+                        val l2Err = RasidEngine.recordError("download:$id", e, lastLine)
+                        if (!layer1Error.isNullOrBlank()) "$layer1Error | [L2] $l2Err" else l2Err
+                    }
                     postTerminalNotification(id, title, completed = false, detail = "تعذّر التحميل")
-                    emitProgressAsync(id, "failed", 0.0, 0L, 0L, 0L, 0L, err, null)
+                    // Use progress = -1.0 so UI keeps real last progress instead of emptying bar to 0%
+                    emitProgressAsync(id, "failed", -1.0, 0L, 0L, 0L, 0L, finalErr, null)
                 }
             } finally {
                 activeIds.remove(id)
@@ -454,6 +491,36 @@ class RasidDownloadService : Service() {
                 lastEmitMs.remove(id)
                 if (activeIds.isEmpty()) stopSelfSafely()
             }
+        }
+    }
+
+    private fun refreshLayer1Urls(
+        cleanUrl: String,
+        platform: String,
+        mode: String,
+        formatId: String
+    ): Pair<String, String?>? {
+        return try {
+            val fresh = when {
+                platform == "instagram" -> InstagramEmbedExtractor.tryExtract(cleanUrl, cleanUrl)
+                RasidEngine.isYouTubeUrl(cleanUrl) -> YouTubeDirectExtractor.tryExtract(cleanUrl, cleanUrl)
+                else -> null
+            } ?: return null
+
+            val chosen = fresh.formats.find { it.id == formatId }
+                ?: if (mode == "audio") {
+                    fresh.formats.find { it.kind == "audio" && !it.directUrl.isNullOrBlank() }
+                } else {
+                    fresh.formats.find { it.kind == "video" && !it.directUrl.isNullOrBlank() }
+                }
+                ?: fresh.formats.firstOrNull { !it.directUrl.isNullOrBlank() }
+                ?: return null
+
+            val vUrl = chosen.directUrl ?: return null
+            Pair(vUrl, chosen.audioUrl)
+        } catch (e: Throwable) {
+            Log.w(RasidEngine.TAG, "refreshLayer1Urls failed: ${e.message}")
+            null
         }
     }
 
@@ -472,8 +539,9 @@ class RasidDownloadService : Service() {
             platform = platform,
             streamUrl = streamUrl,
             destPartFile = partFile,
-            pctStart = 0.0,
-            pctSpan = 99.0
+            overallOffsetBytes = 0L,
+            overallTotalBytes = 0L,
+            knownStreamTotal = -1L
         )
         if (!activeIds.contains(id)) return
 
@@ -502,31 +570,75 @@ class RasidDownloadService : Service() {
         val audioTmp = File(tmpDir, "${id}_audio.part")
 
         try {
-            downloadStreamOptimized(id, "video", title, platform, videoUrl, videoTmp, pctStart = 0.0, pctSpan = 78.0)
-            if (!activeIds.contains(id)) return
+            // Probe both stream totals upfront so downloaded / total / % are 100% consistent
+            val probedVideo = probeRangeTotalBytes(id, platform, videoUrl)
+            val probedAudio = probeRangeTotalBytes(id, platform, audioUrl)
+            val combinedTotal = if (probedVideo > 0L && probedAudio > 0L) probedVideo + probedAudio else 0L
 
-            downloadStreamOptimized(id, "audio", title, platform, audioUrl, audioTmp, pctStart = 78.0, pctSpan = 19.0)
-            if (!activeIds.contains(id)) return
+            // Resume-aware: if videoTmp already matches probedVideo from an earlier attempt, skip re-downloading it
+            if (!(probedVideo > 0L && videoTmp.exists() && videoTmp.length() == probedVideo)) {
+                downloadStreamOptimized(
+                    id = id,
+                    streamTag = "video",
+                    title = title,
+                    platform = platform,
+                    streamUrl = videoUrl,
+                    destPartFile = videoTmp,
+                    overallOffsetBytes = 0L,
+                    overallTotalBytes = combinedTotal,
+                    knownStreamTotal = probedVideo
+                )
+                if (!activeIds.contains(id)) return
+            }
+
+            val videoDoneBytes = videoTmp.length()
+            val effectiveCombined = if (combinedTotal > 0L) {
+                combinedTotal
+            } else if (probedAudio > 0L) {
+                videoDoneBytes + probedAudio
+            } else {
+                0L
+            }
+
+            if (!(probedAudio > 0L && audioTmp.exists() && audioTmp.length() == probedAudio)) {
+                downloadStreamOptimized(
+                    id = id,
+                    streamTag = "audio",
+                    title = title,
+                    platform = platform,
+                    streamUrl = audioUrl,
+                    destPartFile = audioTmp,
+                    overallOffsetBytes = videoDoneBytes,
+                    overallTotalBytes = effectiveCombined,
+                    knownStreamTotal = probedAudio
+                )
+                if (!activeIds.contains(id)) return
+            }
 
             muxingIds.add(id)
             postTaskNotification(
                 id,
-                buildProgressNotification(id, title, "جارٍ الدمج بـ FFmpeg…", 99, false, false),
+                buildProgressNotification(id, title, "جارٍ الدمج… 99%", 99, false, false),
                 force = true
             )
             val totalMuxBytes = videoTmp.length() + audioTmp.length()
             emitProgressAsync(id, "muxing", 99.0, totalMuxBytes, totalMuxBytes, 0L, 0L, null, null)
 
-            runBundledFfmpegMux(videoTmp, audioTmp, finalFile)
+            muxVideoAndAudio(videoTmp, audioTmp, finalFile)
 
             val finalBytes = finalFile.length()
             MediaScannerConnection.scanFile(applicationContext, arrayOf(finalFile.absolutePath), null, null)
-            Log.i(RasidEngine.TAG, "[$id] Adaptive download + FFmpeg mux completed: ${finalFile.absolutePath} ($finalBytes bytes)")
+            Log.i(RasidEngine.TAG, "[$id] Adaptive download + mux completed: ${finalFile.absolutePath} ($finalBytes bytes)")
             postTerminalNotification(id, title, completed = true, detail = "اكتمل التحميل · ${formatNotifSize(finalBytes)}")
             emitProgressAsync(id, "completed", 100.0, finalBytes, finalBytes, 0L, 0L, null, finalFile.absolutePath)
-        } finally {
+
+            // Clean up temp files only after successful mux
             if (videoTmp.exists()) videoTmp.delete()
             if (audioTmp.exists()) audioTmp.delete()
+        } catch (e: MuxException) {
+            if (videoTmp.exists()) videoTmp.delete()
+            if (audioTmp.exists()) audioTmp.delete()
+            throw e
         }
     }
 
@@ -541,10 +653,11 @@ class RasidDownloadService : Service() {
         platform: String,
         streamUrl: String,
         destPartFile: File,
-        pctStart: Double,
-        pctSpan: Double
+        overallOffsetBytes: Long,
+        overallTotalBytes: Long,
+        knownStreamTotal: Long
     ) {
-        val probeTotal = probeRangeTotalBytes(id, platform, streamUrl)
+        val probeTotal = if (knownStreamTotal > 0L) knownStreamTotal else probeRangeTotalBytes(id, platform, streamUrl)
         if (probeTotal > PARALLEL_MIN_BYTES) {
             try {
                 downloadParallelRange(
@@ -555,8 +668,8 @@ class RasidDownloadService : Service() {
                     streamUrl = streamUrl,
                     totalBytes = probeTotal,
                     destPartFile = destPartFile,
-                    pctStart = pctStart,
-                    pctSpan = pctSpan
+                    overallOffsetBytes = overallOffsetBytes,
+                    overallTotalBytes = overallTotalBytes
                 )
                 return
             } catch (e: Throwable) {
@@ -564,7 +677,15 @@ class RasidDownloadService : Service() {
                 Log.w(RasidEngine.TAG, "[$id] Parallel Range failed (${e.message}), falling back to single stream")
             }
         }
-        streamUrlSingle(id, title, platform, streamUrl, destPartFile, pctStart, pctSpan)
+        streamUrlSingle(
+            id = id,
+            title = title,
+            platform = platform,
+            streamUrl = streamUrl,
+            destPartFile = destPartFile,
+            overallOffsetBytes = overallOffsetBytes,
+            overallTotalBytes = overallTotalBytes
+        )
     }
 
     private fun probeRangeTotalBytes(id: String, platform: String, streamUrl: String): Long {
@@ -599,8 +720,8 @@ class RasidDownloadService : Service() {
         streamUrl: String,
         totalBytes: Long,
         destPartFile: File,
-        pctStart: Double,
-        pctSpan: Double
+        overallOffsetBytes: Long,
+        overallTotalBytes: Long
     ) = coroutineScope {
         val chunkDir = File(cacheDir, "rasid_chunks/${id}_$streamTag").apply { mkdirs() }
         val chunks = mutableListOf<RangeChunk>()
@@ -638,9 +759,14 @@ class RasidDownloadService : Service() {
                 val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000.0).coerceAtLeast(0.2)
                 val sessionBytes = (dl - initialBytes).coerceAtLeast(0L)
                 val speed = (sessionBytes / elapsedSec).toLong()
-                val frac = (dl.toDouble() / totalBytes.toDouble()).coerceIn(0.0, 1.0)
-                val pct = (pctStart + frac * pctSpan).coerceIn(0.0, 99.0)
-                val eta = if (totalBytes > dl && speed > 0L) (totalBytes - dl) / speed else 0L
+                val reportedDl = overallOffsetBytes + dl
+                val reportedTot = if (overallTotalBytes > 0L) overallTotalBytes else totalBytes
+                val pct = if (reportedTot > 0L) {
+                    ((reportedDl.toDouble() / reportedTot.toDouble()) * 98.0).coerceIn(0.0, 98.0)
+                } else {
+                    50.0
+                }
+                val eta = if (reportedTot > reportedDl && speed > 0L) (reportedTot - reportedDl) / speed else 0L
 
                 postTaskNotification(
                     id,
@@ -653,7 +779,7 @@ class RasidDownloadService : Service() {
                         true
                     )
                 )
-                emitProgressThrottled(id, "downloading", pct, dl, totalBytes, speed, eta)
+                emitProgressThrottled(id, "downloading", pct, reportedDl, reportedTot, speed, eta)
                 delay(350L)
             }
         }
@@ -760,8 +886,8 @@ class RasidDownloadService : Service() {
         platform: String,
         streamUrl: String,
         destPartFile: File,
-        pctStart: Double,
-        pctSpan: Double
+        overallOffsetBytes: Long,
+        overallTotalBytes: Long
     ) = coroutineScope {
         val existingBytes = if (destPartFile.exists()) destPartFile.length() else 0L
         val reqBuilder = buildStreamRequest(platform, streamUrl)
@@ -797,9 +923,14 @@ class RasidDownloadService : Service() {
                     val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000.0).coerceAtLeast(0.2)
                     val sessionBytes = (dl - (if (append) existingBytes else 0L)).coerceAtLeast(0L)
                     val speed = (sessionBytes / elapsedSec).toLong()
-                    val frac = if (totalBytes > 0L) (dl.toDouble() / totalBytes.toDouble()).coerceIn(0.0, 1.0) else 0.5
-                    val pct = (pctStart + frac * pctSpan).coerceIn(0.0, 99.0)
-                    val eta = if (totalBytes > dl && speed > 0L) (totalBytes - dl) / speed else 0L
+                    val reportedDl = overallOffsetBytes + dl
+                    val reportedTot = if (overallTotalBytes > 0L) overallTotalBytes else totalBytes
+                    val pct = if (reportedTot > 0L) {
+                        ((reportedDl.toDouble() / reportedTot.toDouble()) * 98.0).coerceIn(0.0, 98.0)
+                    } else {
+                        50.0
+                    }
+                    val eta = if (reportedTot > reportedDl && speed > 0L) (reportedTot - reportedDl) / speed else 0L
 
                     postTaskNotification(
                         id,
@@ -812,7 +943,7 @@ class RasidDownloadService : Service() {
                             true
                         )
                     )
-                    emitProgressThrottled(id, "downloading", pct, dl, totalBytes, speed, eta)
+                    emitProgressThrottled(id, "downloading", pct, reportedDl, reportedTot, speed, eta)
                     delay(350L)
                 }
             }
@@ -868,18 +999,145 @@ class RasidDownloadService : Service() {
         root.listFiles()?.filter { it.name.startsWith("${id}_") }?.forEach { it.deleteRecursively() }
     }
 
+    /**
+     * Muxes adaptive video + audio into a single MP4:
+     * 1. Primary: Android native MediaMuxer + MediaExtractor (zero SELinux exec issues, instant C++ muxing for MP4+M4A).
+     * 2. Fallback: Bundled youtubedl-android FFmpeg binary (for non-MP4 codecs like Opus/WebM).
+     * Never falls back to yt-dlp — throws MuxException with exact diagnostics if both fail.
+     */
+    private fun muxVideoAndAudio(videoFile: File, audioFile: File, outputFile: File) {
+        var mediaMuxerErr: String? = null
+        try {
+            muxWithAndroidMediaMuxer(videoFile, audioFile, outputFile)
+            if (outputFile.exists() && outputFile.length() > 0L) {
+                Log.i(RasidEngine.TAG, "Muxed cleanly via Android MediaMuxer (${outputFile.length()} bytes)")
+                return
+            }
+            mediaMuxerErr = "output file empty"
+        } catch (e: Throwable) {
+            mediaMuxerErr = "${e.javaClass.simpleName}: ${e.message}"
+            Log.w(RasidEngine.TAG, "Android MediaMuxer failed ($mediaMuxerErr) -> trying bundled FFmpeg")
+            if (outputFile.exists()) outputFile.delete()
+        }
+
+        try {
+            runBundledFfmpegMux(videoFile, audioFile, outputFile)
+        } catch (ffErr: Throwable) {
+            throw MuxException("[MUX] MediaMuxer($mediaMuxerErr) | FFmpeg(${ffErr.message})")
+        }
+    }
+
+    private fun muxWithAndroidMediaMuxer(videoFile: File, audioFile: File, outputFile: File) {
+        val videoExtractor = MediaExtractor()
+        val audioExtractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+            videoExtractor.setDataSource(videoFile.absolutePath)
+            var vTrackIdx = -1
+            var vFormat: MediaFormat? = null
+            for (i in 0 until videoExtractor.trackCount) {
+                val fmt = videoExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    vTrackIdx = i
+                    vFormat = fmt
+                    break
+                }
+            }
+            if (vTrackIdx < 0 || vFormat == null) {
+                throw IllegalStateException("No video track found in ${videoFile.name}")
+            }
+            videoExtractor.selectTrack(vTrackIdx)
+
+            audioExtractor.setDataSource(audioFile.absolutePath)
+            var aTrackIdx = -1
+            var aFormat: MediaFormat? = null
+            for (i in 0 until audioExtractor.trackCount) {
+                val fmt = audioExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    aTrackIdx = i
+                    aFormat = fmt
+                    break
+                }
+            }
+            if (aTrackIdx < 0 || aFormat == null) {
+                throw IllegalStateException("No audio track found in ${audioFile.name}")
+            }
+            audioExtractor.selectTrack(aTrackIdx)
+
+            outputFile.parentFile?.mkdirs()
+            if (outputFile.exists()) outputFile.delete()
+
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outVideoTrack = muxer.addTrack(vFormat)
+            val outAudioTrack = muxer.addTrack(aFormat)
+            muxer.start()
+
+            val buffer = ByteBuffer.allocate(1024 * 1024)
+            val bufferInfo = MediaCodec.BufferInfo()
+
+            while (true) {
+                bufferInfo.offset = 0
+                bufferInfo.size = videoExtractor.readSampleData(buffer, 0)
+                if (bufferInfo.size < 0) break
+                bufferInfo.presentationTimeUs = videoExtractor.sampleTime
+                bufferInfo.flags = videoExtractor.sampleFlags
+                muxer.writeSampleData(outVideoTrack, buffer, bufferInfo)
+                videoExtractor.advance()
+            }
+
+            while (true) {
+                bufferInfo.offset = 0
+                bufferInfo.size = audioExtractor.readSampleData(buffer, 0)
+                if (bufferInfo.size < 0) break
+                bufferInfo.presentationTimeUs = audioExtractor.sampleTime
+                bufferInfo.flags = audioExtractor.sampleFlags
+                muxer.writeSampleData(outAudioTrack, buffer, bufferInfo)
+                audioExtractor.advance()
+            }
+
+            muxer.stop()
+        } finally {
+            try {
+                muxer?.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                videoExtractor.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                audioExtractor.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private fun runBundledFfmpegMux(videoFile: File, audioFile: File, outputFile: File) {
         RasidEngine.ensureInitialized(applicationContext)
-        val pkgDir = File(noBackupFilesDir, "youtubedl-android/packages/ffmpeg")
-        val ffmpegBin = File(pkgDir, "usr/bin/ffmpeg").takeIf { it.exists() }
-            ?: File(filesDir, "youtubedl-android/packages/ffmpeg/usr/bin/ffmpeg").takeIf { it.exists() }
+        val searchRoots = listOf(
+            File(noBackupFilesDir, "youtubedl-android/packages/ffmpeg"),
+            File(filesDir, "youtubedl-android/packages/ffmpeg")
+        )
+        val ffmpegBin = listOf(
+            File(noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/bin/ffmpeg"),
+            File(filesDir, "youtubedl-android/packages/ffmpeg/usr/bin/ffmpeg"),
+            File(applicationInfo.nativeLibraryDir, "libffmpeg.so")
+        ).firstOrNull { it.exists() }
+            ?: searchRoots.asSequence()
+                .filter { it.exists() }
+                .flatMap { it.walkTopDown() }
+                .firstOrNull { it.isFile && (it.name == "ffmpeg" || it.name == "libffmpeg.so") }
             ?: throw IllegalStateException("Bundled ffmpeg binary not found after FFmpeg.init()")
 
-        val libDir = File(ffmpegBin.parentFile?.parentFile, "lib")
-        val ldPath = listOfNotNull(
-            libDir.takeIf { it.exists() }?.absolutePath,
-            applicationInfo.nativeLibraryDir
-        ).joinToString(":")
+        val libDirs = mutableListOf<String>()
+        searchRoots.forEach { root ->
+            File(root, "usr/lib").takeIf { it.exists() }?.let { libDirs.add(it.absolutePath) }
+            File(root, "lib").takeIf { it.exists() }?.let { libDirs.add(it.absolutePath) }
+        }
+        applicationInfo.nativeLibraryDir?.let { libDirs.add(it) }
+        val ldPath = libDirs.distinct().joinToString(":")
 
         val pb = ProcessBuilder(
             ffmpegBin.absolutePath,
@@ -896,8 +1154,9 @@ class RasidDownloadService : Service() {
         val logOut = proc.inputStream.bufferedReader().use { it.readText() }
         val exitCode = proc.waitFor()
         if (exitCode != 0 || !outputFile.exists() || outputFile.length() == 0L) {
-            val tail = logOut.lines().lastOrNull { it.isNotBlank() } ?: "exitCode=$exitCode"
-            throw IllegalStateException("FFmpeg mux failed (rc=$exitCode): $tail")
+            val tail = logOut.lines().filter { it.isNotBlank() }.takeLast(3).joinToString(" | ")
+                .ifBlank { "exitCode=$exitCode" }
+            throw IllegalStateException("rc=$exitCode: $tail")
         }
     }
 
@@ -1149,6 +1408,9 @@ class RasidDownloadService : Service() {
 
     private fun startForegroundCompat(notifId: Int, notification: Notification) {
         foregroundNotifId = notifId
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+            Log.w(RasidEngine.TAG, "POST_NOTIFICATIONS disabled/denied by user — status bar download indicator hidden until enabled in Android Settings")
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 notifId,

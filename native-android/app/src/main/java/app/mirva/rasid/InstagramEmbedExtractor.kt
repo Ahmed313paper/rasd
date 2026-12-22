@@ -8,14 +8,20 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 /**
- * Layer 1: Fast No-Login Instagram Extractor via /embed/captioned/ over OkHttp.
- * Bypasses yt-dlp Python startup and anonymous API rate limits for public Reels & posts.
+ * Layer 1: Fast No-Login Instagram Extractor via /embed/captioned/ and /embed/ over OkHttp.
+ * Bypasses yt-dlp Python startup and anonymous API rate limits for public Reels & posts,
+ * and returns a concise diagnostic string whenever Layer 1 cannot extract a direct video URL.
  */
 object InstagramEmbedExtractor {
 
+    data class ExtractOutcome(
+        val media: AnalyzedMedia?,
+        val diagnostic: String
+    )
+
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -29,56 +35,121 @@ object InstagramEmbedExtractor {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
     fun tryExtract(rawUrl: String, cleanUrl: String): AnalyzedMedia? {
+        return tryExtractWithDiag(rawUrl, cleanUrl).media
+    }
+
+    fun tryExtractWithDiag(rawUrl: String, cleanUrl: String): ExtractOutcome {
         val uri = try {
             Uri.parse(cleanUrl)
-        } catch (_: Exception) {
-            return null
+        } catch (e: Exception) {
+            return ExtractOutcome(null, "[IG-Embed] reason=parse_error (${e.message})")
         }
         val host = uri.host?.lowercase().orEmpty()
-        if (!host.endsWith("instagram.com") && host != "instagr.am") return null
+        if (!host.endsWith("instagram.com") && host != "instagr.am") {
+            return ExtractOutcome(null, "[IG-Embed] reason=non_instagram_host ($host)")
+        }
 
         val segs = uri.pathSegments
-        if (segs.size < 2) return null
+        if (segs.size < 2) {
+            return ExtractOutcome(null, "[IG-Embed] reason=invalid_path (${uri.path})")
+        }
         val rawKind = segs[0].lowercase()
         val code = segs[1]
-        if (rawKind !in setOf("reel", "reels", "p", "tv")) return null
+        if (rawKind !in setOf("reel", "reels", "p", "tv")) {
+            return ExtractOutcome(null, "[IG-Embed] reason=unsupported_kind ($rawKind)")
+        }
 
         val candidatePaths = if (rawKind == "p") {
-            listOf("https://www.instagram.com/p/$code/embed/captioned/")
+            listOf(
+                "https://www.instagram.com/p/$code/embed/captioned/",
+                "https://www.instagram.com/p/$code/embed/"
+            )
         } else {
             listOf(
                 "https://www.instagram.com/reel/$code/embed/captioned/",
-                "https://www.instagram.com/p/$code/embed/captioned/"
+                "https://www.instagram.com/reel/$code/embed/",
+                "https://www.instagram.com/p/$code/embed/captioned/",
+                "https://www.instagram.com/p/$code/embed/"
             )
         }
 
+        var lastDiag = "[IG-Embed] reason=no_candidates"
         for (embedUrl in candidatePaths) {
             try {
-                val html = fetchEmbedHtml(embedUrl) ?: continue
+                val fetched = fetchEmbedHtml(embedUrl)
+                val finalUri = Uri.parse(fetched.finalUrl)
+                val finalLoc = "${finalUri.host.orEmpty()}${finalUri.path.orEmpty()}"
+                val html = fetched.body
+
+                if (fetched.code == 429) {
+                    lastDiag = "[IG-Embed] HTTP 429 | redirected=$finalLoc | len=${html.length} | reason=rate_limited"
+                    Log.w(RasidEngine.TAG, lastDiag)
+                    continue
+                }
+                if (fetched.code !in 200..299) {
+                    lastDiag = "[IG-Embed] HTTP ${fetched.code} | redirected=$finalLoc | len=${html.length} | reason=http_error"
+                    Log.w(RasidEngine.TAG, lastDiag)
+                    continue
+                }
+
                 val media = parseEmbedHtml(html, rawUrl, cleanUrl, code, rawKind)
                 if (media != null) {
                     Log.i(RasidEngine.TAG, "InstagramEmbedExtractor OK ($embedUrl, ${media.formats.size} format(s))")
-                    return media
+                    return ExtractOutcome(media, "[IG-Embed] OK ($embedUrl)")
                 }
+
+                val reason = classifyMissReason(html, finalLoc)
+                lastDiag = "[IG-Embed] HTTP ${fetched.code} | redirected=$finalLoc | len=${html.length} | reason=$reason"
+                Log.w(RasidEngine.TAG, lastDiag)
             } catch (e: Throwable) {
+                lastDiag = "[IG-Embed] reason=network_error (${e.javaClass.simpleName}: ${e.message})"
                 Log.w(RasidEngine.TAG, "InstagramEmbedExtractor failed ($embedUrl): ${e.message}")
             }
         }
-        return null
+        return ExtractOutcome(null, lastDiag)
     }
 
-    private fun fetchEmbedHtml(url: String): String? {
+    private data class FetchResult(
+        val code: Int,
+        val finalUrl: String,
+        val body: String
+    )
+
+    private fun fetchEmbedHtml(url: String): FetchResult {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", BROWSER_UA)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Sec-Fetch-Dest", "document")
             .header("Sec-Fetch-Mode", "navigate")
+            .header("Sec-Fetch-Site", "none")
+            .header("Upgrade-Insecure-Requests", "1")
             .build()
 
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            return resp.body?.string()
+            val body = resp.body?.string().orEmpty()
+            return FetchResult(
+                code = resp.code,
+                finalUrl = resp.request.url.toString(),
+                body = body
+            )
+        }
+    }
+
+    private fun classifyMissReason(html: String, finalLoc: String): String {
+        val lower = html.lowercase()
+        return when {
+            finalLoc.contains("/accounts/login", ignoreCase = true) ||
+                lower.contains("log in to instagram") ||
+                lower.contains("loginform") -> "login_wall"
+            lower.contains("rate limit") ||
+                lower.contains("please wait a few minutes") -> "rate_limited"
+            lower.contains("this account is private") ||
+                lower.contains("restricted_profile") -> "private_or_restricted"
+            lower.contains("embedisbroken") ||
+                lower.contains("page isn't available") -> "unavailable_embed"
+            else -> "no_video_url"
         }
     }
 
@@ -119,17 +190,20 @@ object InstagramEmbedExtractor {
     ): AnalyzedMedia? {
         val videoUrl = (
             Regex("\"video_url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
+                ?: Regex("\"playback_url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
+                ?: Regex("\"contentUrl\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
+                ?: Regex("\"video_versions\"\\s*:\\s*\\[\\s*\\{[^}]*?\"url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
                 ?: Regex("<video[^>]+src=\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
                 ?: Regex("property=\"og:video(?::secure_url)?\"[^>]+content=\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
             )?.let { unescapeUrl(it) }
 
         val thumbUrl = (
             Regex("\"display_url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
+                ?: Regex("\"thumbnail_src\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
                 ?: Regex("property=\"og:image\"[^>]+content=\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
             )?.let { unescapeUrl(it) }
 
         if (videoUrl.isNullOrBlank()) {
-            // Private/login wall or photo-only post without video_url -> let yt-dlp fallback handle if needed
             return null
         }
 
