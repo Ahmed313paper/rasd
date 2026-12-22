@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -91,20 +92,35 @@ function copyResourceFile(relSrc, relDest) {
   return true;
 }
 
-function cleanCapacitorDefaultSplashes() {
+function cleanCapacitorDefaultSplashesAndIcons() {
   if (!fs.existsSync(androidResDir)) return 0;
   let removed = 0;
   for (const entry of fs.readdirSync(androidResDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     if (entry.name.startsWith('drawable')) {
-      const splashPng = path.join(androidResDir, entry.name, 'splash.png');
-      if (fs.existsSync(splashPng)) {
-        fs.unlinkSync(splashPng);
-        removed += 1;
+      for (const fname of [
+        'splash.png',
+        'ic_launcher_foreground.xml',
+        'ic_launcher_background.xml',
+        'ic_launcher_foreground.png',
+        'ic_launcher_background.png',
+      ]) {
+        const target = path.join(androidResDir, entry.name, fname);
+        if (fs.existsSync(target)) {
+          fs.unlinkSync(target);
+          removed += 1;
+        }
       }
     }
     if (entry.name.startsWith('mipmap-') && entry.name !== 'mipmap-anydpi-v26') {
-      for (const fname of ['ic_launcher_foreground.png', 'ic_launcher_background.png']) {
+      for (const fname of [
+        'ic_launcher_foreground.png',
+        'ic_launcher_background.png',
+        'ic_launcher.png',
+        'ic_launcher_round.png',
+        'ic_launcher.webp',
+        'ic_launcher_round.webp',
+      ]) {
         const target = path.join(androidResDir, entry.name, fname);
         if (fs.existsSync(target)) {
           fs.unlinkSync(target);
@@ -114,6 +130,110 @@ function cleanCapacitorDefaultSplashes() {
     }
   }
   return removed;
+}
+
+/**
+ * Generates a crisp PNG (zero external dependencies) of the RASID sand-gold
+ * (#E5BC8A) emblem with white radar ring & downward arrow for legacy mipmap-*
+ * buckets so Android never falls back to the default Android robot icon.
+ */
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) {
+      c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, 'ascii');
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([len, typeBuf, data, crcBuf]);
+}
+
+function renderRasidIconPng(size, roundMask) {
+  const raw = Buffer.alloc(size * (1 + size * 4));
+  const cx = size / 2;
+  const cy = size / 2;
+  const maxR = size / 2;
+
+  for (let y = 0; y < size; y += 1) {
+    const rowStart = y * (1 + size * 4);
+    raw[rowStart] = 0; // filter none
+    for (let x = 0; x < size; x += 1) {
+      const dx = (x + 0.5 - cx) / maxR;
+      const dy = (y + 0.5 - cy) / maxR;
+      const r = Math.hypot(dx, dy);
+
+      let R = 0xe5;
+      let G = 0xbc;
+      let B = 0x8a;
+      let A = 0xff;
+
+      if (roundMask && r > 0.98) {
+        A = 0x00;
+      } else {
+        // Outer radar arc ring
+        const inOuterRing = r >= 0.56 && r <= 0.68;
+        // Inner radar arc
+        const inInnerRing = r >= 0.34 && r <= 0.43 && (dx < 0.25 || dy < 0.15);
+        // Downward arrow shaft + head
+        const inShaft = Math.abs(dx) <= 0.11 && dy >= -0.08 && dy <= 0.34;
+        const inHead = dy >= 0.16 && dy <= 0.56 && Math.abs(dx) <= (0.56 - dy) * 0.72;
+
+        if (inOuterRing || inInnerRing || inShaft || inHead) {
+          R = 0xff;
+          G = 0xff;
+          B = 0xff;
+        }
+      }
+
+      const idx = rowStart + 1 + x * 4;
+      raw[idx] = R;
+      raw[idx + 1] = G;
+      raw[idx + 2] = B;
+      raw[idx + 3] = A;
+    }
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const compressed = zlib.deflateSync(raw, { level: 6 });
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', compressed),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function writeLegacyMipmapPngs() {
+  const buckets = [
+    { dir: 'mipmap-mdpi', size: 48 },
+    { dir: 'mipmap-hdpi', size: 72 },
+    { dir: 'mipmap-xhdpi', size: 96 },
+    { dir: 'mipmap-xxhdpi', size: 144 },
+    { dir: 'mipmap-xxxhdpi', size: 192 },
+  ];
+  for (const { dir, size } of buckets) {
+    const outDir = path.join(androidResDir, dir);
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, 'ic_launcher.png'), renderRasidIconPng(size, false));
+    fs.writeFileSync(path.join(outDir, 'ic_launcher_round.png'), renderRasidIconPng(size, true));
+  }
 }
 
 function patchStylesXml() {
@@ -316,16 +436,18 @@ function patchAppBuildGradle() {
     }
   }
 
-  // Wire youtubedl-android (0.18.1) & Kotlin coroutines
+  // Wire youtubedl-android (0.17.4 — avoids 0.18.1 librubberband/libc++_shared.so omission) & Kotlin coroutines
   if (!content.includes('io.github.junkfood02.youtubedl-android')) {
     content = content.replace(
       /(dependencies\s*\{)/,
-      `$1\n    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0"\n    implementation "io.github.junkfood02.youtubedl-android:library:0.18.1"\n    implementation "io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1"`
+      `$1\n    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0"\n    implementation "io.github.junkfood02.youtubedl-android:library:0.17.4"\n    implementation "io.github.junkfood02.youtubedl-android:ffmpeg:0.17.4"`
     );
+  } else {
+    content = content.replace(/io\.github\.junkfood02\.youtubedl-android:(library|ffmpeg):0\.18\.1/g, 'io.github.junkfood02.youtubedl-android:$1:0.17.4');
   }
 
   fs.writeFileSync(gradlePath, content, 'utf8');
-  console.log(`[rasid-patch] Patched app/build.gradle (v${versionName}, versionCode=${versionCode}, signingConfigs.rasid, arm64-v8a, youtubedl-android:0.18.1).`);
+  console.log(`[rasid-patch] Patched app/build.gradle (v${versionName}, versionCode=${versionCode}, signingConfigs.rasid, arm64-v8a, youtubedl-android:0.17.4).`);
 }
 
 if (!fs.existsSync(androidDir)) {
@@ -337,8 +459,9 @@ if (!fs.existsSync(androidDir)) {
 const copiedCount = copyKotlinRecursive(nativeSrcDir, androidJavaDir);
 console.log(`[rasid-patch] Synced ${copiedCount} Kotlin source file(s) into android/app/src/main/java.`);
 
-// 2. Sync RASID adaptive icons, dark splash, styles, and FileProvider paths
-const removedDefaults = cleanCapacitorDefaultSplashes();
+// 2. Sync RASID adaptive icons, legacy mipmap PNGs, dark splash, styles, and FileProvider paths
+const removedDefaults = cleanCapacitorDefaultSplashesAndIcons();
+writeLegacyMipmapPngs();
 copyResourceFile('values/styles.additions.xml', 'values/rasid_styles.xml');
 copyResourceFile('values-v31/styles.xml', 'values-v31/styles.xml');
 copyResourceFile('drawable/ic_launcher_background.xml', 'drawable/ic_launcher_background.xml');
@@ -348,7 +471,7 @@ copyResourceFile('mipmap-anydpi-v26/ic_launcher.xml', 'mipmap-anydpi-v26/ic_laun
 copyResourceFile('mipmap-anydpi-v26/ic_launcher_round.xml', 'mipmap-anydpi-v26/ic_launcher_round.xml');
 copyResourceFile('xml/file_paths.xml', 'xml/file_paths.xml');
 patchStylesXml();
-console.log(`[rasid-patch] Synced RASID adaptive icons, dark splash, and file_paths.xml (removed ${removedDefaults} default Capacitor asset(s)).`);
+console.log(`[rasid-patch] Synced RASID adaptive icons, legacy mipmap PNGs, dark splash, and file_paths.xml (removed ${removedDefaults} default Capacitor asset(s)).`);
 
 // 3. Merge AndroidManifest.xml
 patchAndroidManifest();

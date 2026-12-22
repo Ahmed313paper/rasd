@@ -5,6 +5,7 @@ import { getTranslations, type Translations } from '../i18n/translations';
 import { useBackGuard } from '../hooks/useBackGuard';
 import {
   detectNativePlatform,
+  getEngineDiagnostics,
   getInstalledAppInfo,
   isStandalonePwa,
   openExternalUrl,
@@ -15,6 +16,7 @@ import type {
   AppSettings,
   DownloadItem,
   DownloadRequest,
+  EngineDiagnostics,
   InstalledAppInfo,
   MediaAnalysis,
   ReleaseInfo,
@@ -102,6 +104,8 @@ interface RasidContextValue {
   dismissUpdateBanner: () => void;
   openUpdateDownload: () => Promise<void>;
   isKeyboardOpen: boolean;
+  diagnostics: EngineDiagnostics | null;
+  refreshDiagnostics: () => Promise<EngineDiagnostics>;
 }
 
 const RasidContext = createContext<RasidContextValue | null>(null);
@@ -161,6 +165,7 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   });
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<EngineDiagnostics | null>(null);
 
   const [activeAnalysis, setActiveAnalysis] = useState<MediaAnalysis | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -256,14 +261,15 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return {
             ...item,
             status: payload.status,
-            progress: payload.progress,
-            downloadedBytes: payload.downloadedBytes,
-            totalBytes: payload.totalBytes,
+            progress: payload.progress >= 0 ? payload.progress : item.progress,
+            downloadedBytes: payload.downloadedBytes || item.downloadedBytes,
+            totalBytes: payload.totalBytes || item.totalBytes,
             speedBps: payload.speedBps,
             etaSec: payload.etaSec,
             completedAt: payload.completedAt ?? item.completedAt,
             justCompletedAt: payload.justCompletedAt ?? item.justCompletedAt,
             errorMessage: payload.errorMessage,
+            filePath: payload.filePath ?? item.filePath,
           };
         })
       );
@@ -404,15 +410,27 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [downloads, settings.duplicateGuard]
   );
 
+  const refreshDiagnostics = useCallback(async () => {
+    const diag = await getEngineDiagnostics();
+    setDiagnostics(diag);
+    return diag;
+  }, []);
+
   const startDownload = useCallback(
     async (request: DownloadRequest) => {
-      const created = await rasidBridge.startDownload(request);
-      setDownloads((prev) => [created, ...prev]);
-      setActiveAnalysis(null);
-      setActiveTabState('downloads');
-      showToast(tRef.current.toasts.downloadStarted, 'accent');
+      try {
+        const created = await rasidBridge.startDownload(request);
+        setDownloads((prev) => [created, ...prev]);
+        setActiveAnalysis(null);
+        setActiveTabState('downloads');
+        showToast(tRef.current.toasts.downloadStarted, 'accent');
+      } catch (e) {
+        const errMsg = e instanceof Error ? e.message : String(e);
+        showToast(errMsg || 'Download failed to start', 'danger');
+        void refreshDiagnostics();
+      }
     },
-    [showToast]
+    [refreshDiagnostics, showToast]
   );
 
   const pauseDownload = useCallback(async (id: string) => {
@@ -834,6 +852,8 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       dismissUpdateBanner,
       openUpdateDownload,
       isKeyboardOpen,
+      diagnostics,
+      refreshDiagnostics,
     }),
     [
       activeAnalysis,
@@ -851,6 +871,7 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       connectCookies,
       cycleTheme,
       deleteItems,
+      diagnostics,
       dismissUpdateBanner,
       downloads,
       emptyTrash,
@@ -874,6 +895,7 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       openSettingsSubPage,
       openUpdateDownload,
       pauseDownload,
+      refreshDiagnostics,
       refreshStorageStats,
       releaseInfo,
       restoreItems,

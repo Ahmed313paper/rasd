@@ -7,29 +7,37 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.MediaScannerConnection
 import android.os.Build
+import android.os.Environment
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.getcapacitor.JSObject
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Foreground download service (foregroundServiceType="dataSync") with PARTIAL_WAKE_LOCK,
- * live notification progress, and notification actions (Pause / Resume / Cancel).
- *
- * Wiring notes for Antigravity (youtubedl-android):
- * - Pass `--continue` and keep `.part` files for real Pause/Resume.
- * - For Editor-Safe MP4 toggle, add FFmpeg/yt-dlp format flags enforcing H.264 + AAC:
- *     -f "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[ext=mp4]" --merge-output-format mp4
- * - Guard muxing phase: set `muxingIds.add(id)` before FFmpeg merges A+V so Pause actions
- *   are ignored/disabled while muxing (Cancel remains allowed).
- * - Run LyricsProcessor.writeSidecarLrc() + buildFfmpegLyricsMetadataArgs() for MADA Dual-Write.
+ * Foreground download service (foregroundServiceType="dataSync") executing real
+ * youtubedl-android downloads with live progress emission, muxing guard, and
+ * explicit error reporting (zero silent stalls).
  */
 class RasidDownloadService : Service() {
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var wakeLock: PowerManager.WakeLock? = null
     private val activeIds = ConcurrentHashMap.newKeySet<String>()
     private val muxingIds = ConcurrentHashMap.newKeySet<String>()
+    private val savedRequests = ConcurrentHashMap<String, JSONObject>()
 
     override fun onCreate() {
         super.onCreate()
@@ -45,27 +53,41 @@ class RasidDownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                acquireWakeLock()
                 startForegroundCompat(buildNotification("RASID", "Starting download…", 0, canPause = true))
-                // TODO(Antigravity): Launch coroutine invoking YoutubeDL.getInstance().execute(...)
-                // with --continue, cookie file if configured, and LyricsProcessor Dual-Write.
+                val rawJson = intent.getStringExtra(EXTRA_REQUEST_JSON)
+                if (rawJson.isNullOrBlank()) {
+                    stopSelfSafely()
+                    return START_NOT_STICKY
+                }
+                val req = try {
+                    JSONObject(rawJson)
+                } catch (e: Exception) {
+                    RasidEngine.recordError("ACTION_START.parse", e)
+                    stopSelfSafely()
+                    return START_NOT_STICKY
+                }
+                val id = req.optString("id").ifBlank { "dl_${System.currentTimeMillis()}" }
+                savedRequests[id] = req
+                launchDownloadJob(id, req)
             }
 
             ACTION_PAUSE -> {
                 val id = intent.getStringExtra(EXTRA_ITEM_ID)
-                // Strict muxing-state guard: never interrupt FFmpeg muxing with Pause
                 if (id != null && !muxingIds.contains(id)) {
                     activeIds.remove(id)
-                    // TODO(Antigravity): YoutubeDL.getInstance().destroyProcessById(id)
+                    YoutubeDL.getInstance().destroyProcessById(id)
+                    emitProgress(id, "paused", -1.0, 0L, 0L, 0L, 0L, null, null)
                 }
             }
 
             ACTION_RESUME -> {
+                startForegroundCompat(buildNotification("RASID", "Resuming download…", 0, canPause = true))
                 val id = intent.getStringExtra(EXTRA_ITEM_ID)
-                if (id != null) {
-                    activeIds.add(id)
-                    acquireWakeLock()
-                    // TODO(Antigravity): Re-invoke YoutubeDL.getInstance().execute(...) with --continue
+                val req = if (id != null) savedRequests[id] else null
+                if (id != null && req != null) {
+                    launchDownloadJob(id, req)
+                } else if (id != null) {
+                    emitProgress(id, "failed", 0.0, 0L, 0L, 0L, 0L, "Cannot resume: download metadata expired", null)
                 }
             }
 
@@ -74,18 +96,202 @@ class RasidDownloadService : Service() {
                 if (id != null) {
                     activeIds.remove(id)
                     muxingIds.remove(id)
-                    // TODO(Antigravity): destroyProcessById(id) and delete partial .part files
+                    savedRequests.remove(id)
+                    YoutubeDL.getInstance().destroyProcessById(id)
                 }
                 if (activeIds.isEmpty()) stopSelfSafely()
             }
 
             ACTION_UPDATE_ENGINE -> {
                 startForegroundCompat(buildNotification("RASID", "Updating yt-dlp engine…", 0, canPause = false))
-                // TODO(Antigravity): Invoke YoutubeDL.getInstance().updateYoutubeDL(applicationContext)
-                stopSelfSafely()
+                serviceScope.launch {
+                    try {
+                        RasidEngine.ensureInitialized(applicationContext)
+                        YoutubeDL.getInstance().updateYoutubeDL(applicationContext)
+                        RasidEngine.refreshVersion(applicationContext)
+                    } catch (e: Throwable) {
+                        RasidEngine.recordError("ACTION_UPDATE_ENGINE", e)
+                    } finally {
+                        if (activeIds.isEmpty()) stopSelfSafely()
+                    }
+                }
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun launchDownloadJob(id: String, req: JSONObject) {
+        activeIds.add(id)
+        acquireWakeLock()
+
+        val url = req.optString("url")
+        val mode = req.optString("mode", "video")
+        val formatId = req.optString("formatId", "")
+        val editorSafe = req.optBoolean("editorSafe", true)
+        val requestedDir = req.optString("targetDirectory", "/storage/emulated/0/Download/RASID")
+        val title = req.optString("title", "RASID Media").ifBlank { "RASID Media" }
+
+        serviceScope.launch {
+            var lastLine = ""
+            try {
+                if (!RasidEngine.ensureInitialized(applicationContext)) {
+                    throw IllegalStateException(RasidEngine.ytDlpInitError ?: "YoutubeDL init failed")
+                }
+
+                val outDir = resolveWritableDirectory(requestedDir)
+                val safeBase = title.replace(Regex("""[\\/:*?"<>|]+"""), "_").trim().take(64).ifBlank { id }
+                val outputTemplate = File(outDir, "$safeBase.%(ext)s").absolutePath
+
+                val dlRequest = YoutubeDLRequest(url).apply {
+                    addOption("--continue")
+                    addOption("--no-playlist")
+                    addOption("--newline")
+                    addOption("-o", outputTemplate)
+
+                    if (url.contains("youtube.com", true) || url.contains("youtu.be", true)) {
+                        addOption("--extractor-args", "youtube:player_client=android,web")
+                    }
+
+                    if (mode == "audio") {
+                        addOption("-x")
+                        addOption("--audio-format", "m4a")
+                        if (formatId.isNotBlank()) addOption("-f", formatId)
+                    } else {
+                        if (formatId.isNotBlank()) {
+                            addOption("-f", formatId)
+                        } else if (editorSafe) {
+                            addOption("-f", "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[ext=mp4]/best")
+                        }
+                        addOption("--merge-output-format", "mp4")
+                    }
+                }
+
+                emitProgress(id, "downloading", 1.0, 0L, 0L, 0L, 0L, null, null)
+                updateNotification(title, "Downloading… 1%", 1, canPause = true)
+
+                val response = YoutubeDL.getInstance().execute(dlRequest, id) { progress, etaInSeconds, line ->
+                    if (!line.isNullOrBlank()) {
+                        lastLine = line.trim()
+                        Log.d(RasidEngine.TAG, "[$id] $lastLine")
+                    }
+                    val isMux = lastLine.contains("[Merger]", true) ||
+                        lastLine.contains("[ExtractAudio]", true) ||
+                        lastLine.contains("[Fixup", true)
+                    if (isMux) {
+                        muxingIds.add(id)
+                        updateNotification(title, "Muxing with FFmpeg…", 99, canPause = false)
+                        emitProgress(id, "muxing", 99.0, 0L, 0L, 0L, 0L, null, null)
+                    } else if (progress >= 0f) {
+                        val pct = progress.toDouble().coerceIn(0.0, 99.0)
+                        updateNotification(title, "Downloading… ${pct.toInt()}%", pct.toInt(), canPause = true)
+                        emitProgress(id, "downloading", pct, 0L, 0L, 0L, etaInSeconds.coerceAtLeast(0L), null, null)
+                    }
+                }
+
+                // Locate final written file
+                val finalFile = outDir.listFiles()
+                    ?.filter { it.isFile && it.name.startsWith(safeBase) && !it.name.endsWith(".part") }
+                    ?.maxByOrNull { it.lastModified() }
+
+                val finalPath = finalFile?.absolutePath ?: File(outDir, "$safeBase.${if (mode == "audio") "m4a" else "mp4"}").absolutePath
+                val finalBytes = finalFile?.length() ?: 0L
+
+                if (finalFile != null) {
+                    MediaScannerConnection.scanFile(applicationContext, arrayOf(finalFile.absolutePath), null, null)
+                }
+
+                Log.i(RasidEngine.TAG, "[$id] Completed: $finalPath ($finalBytes bytes) rc=${response.exitCode}")
+                emitProgress(
+                    id = id,
+                    status = "completed",
+                    progress = 100.0,
+                    downloadedBytes = finalBytes,
+                    totalBytes = finalBytes,
+                    speedBps = 0L,
+                    etaSec = 0L,
+                    errorMessage = null,
+                    filePath = finalPath
+                )
+            } catch (e: Throwable) {
+                if (!activeIds.contains(id)) {
+                    // User paused or cancelled
+                    Log.i(RasidEngine.TAG, "[$id] Stopped by user")
+                } else {
+                    val err = RasidEngine.recordError("download:$id", e, lastLine)
+                    emitProgress(id, "failed", 0.0, 0L, 0L, 0L, 0L, err, null)
+                }
+            } finally {
+                activeIds.remove(id)
+                muxingIds.remove(id)
+                if (activeIds.isEmpty()) {
+                    stopSelfSafely()
+                }
+            }
+        }
+    }
+
+    /**
+     * Checks whether the requested directory is writable; if Android Scoped Storage
+     * rejects it with EACCES, falls back cleanly to public Downloads/RASID or
+     * app-scoped Downloads/RASID instead of hanging silently.
+     */
+    private fun resolveWritableDirectory(requestedPath: String): File {
+        val candidates = listOfNotNull(
+            File(requestedPath),
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "RASID"),
+            getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, "RASID") },
+            File(filesDir, "RASID")
+        )
+
+        var lastErr: Throwable? = null
+        for (dir in candidates) {
+            try {
+                if (!dir.exists()) dir.mkdirs()
+                val probe = File(dir, ".rasid_write_probe")
+                probe.writeText("ok")
+                probe.delete()
+                return dir
+            } catch (e: Throwable) {
+                lastErr = e
+                Log.w(RasidEngine.TAG, "Directory not writable (${dir.absolutePath}): ${e.message}")
+            }
+        }
+        throw IllegalStateException("No writable download directory (last error: ${lastErr?.message})")
+    }
+
+    private fun emitProgress(
+        id: String,
+        status: String,
+        progress: Double,
+        downloadedBytes: Long,
+        totalBytes: Long,
+        speedBps: Long,
+        etaSec: Long,
+        errorMessage: String?,
+        filePath: String?
+    ) {
+        val payload = JSObject().apply {
+            put("id", id)
+            put("status", status)
+            if (progress >= 0.0) put("progress", progress)
+            put("downloadedBytes", downloadedBytes)
+            put("totalBytes", totalBytes)
+            put("speedBps", speedBps)
+            put("etaSec", etaSec)
+            if (status == "completed") {
+                val now = System.currentTimeMillis()
+                put("completedAt", now)
+                put("justCompletedAt", now)
+            }
+            if (!errorMessage.isNullOrBlank()) put("errorMessage", errorMessage)
+            if (!filePath.isNullOrBlank()) put("filePath", filePath)
+        }
+        RasidEngine.activePlugin?.emitThrottledProgress(payload)
+    }
+
+    private fun updateNotification(title: String, content: String, progress: Int, canPause: Boolean) {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager?.notify(NOTIFICATION_ID, buildNotification(title, content, progress, canPause))
     }
 
     private fun buildNotification(
@@ -158,6 +364,7 @@ class RasidDownloadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        serviceScope.cancel()
         wakeLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()
     }

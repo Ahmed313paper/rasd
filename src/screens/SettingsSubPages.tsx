@@ -1,20 +1,23 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft,
   ArrowRight,
   Check,
+  Copy,
   Download,
   FolderOpen,
   KeyRound,
   QrCode,
   RefreshCw,
   RotateCcw,
+  Terminal,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { MediaThumb } from '../components/MediaThumb';
 import { MirvaLeafMark, RasidLogoMark } from '../components/RasidIcons';
+import { writeClipboardText } from '../native/rasidBridge';
 import { useRasidStore } from '../store/useRasidStore';
 import type { DefaultResolution, LanguageMode, ThemeMode } from '../types/rasid';
 import { formatBytes, formatTrashRemaining } from '../utils/selectionLogic';
@@ -91,10 +94,20 @@ export const SettingsSubPages: React.FC = () => {
     isCheckingUpdates,
     checkForAppUpdates,
     openUpdateDownload,
+    diagnostics,
+    refreshDiagnostics,
   } = useRasidStore();
 
   const [checkingEngine, setCheckingEngine] = useState(false);
+  const [loadingDiag, setLoadingDiag] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (settingsSubPage === 'about') {
+      setLoadingDiag(true);
+      void refreshDiagnostics().finally(() => setLoadingDiag(false));
+    }
+  }, [refreshDiagnostics, settingsSubPage]);
 
   const dirSign = isRTL ? -1 : 1;
   const ExitIcon = isRTL ? ArrowLeft : ArrowRight;
@@ -838,6 +851,109 @@ export const SettingsSubPages: React.FC = () => {
                       <QrCode className="w-4 h-4" style={{ color: 'var(--accent)' }} />
                       <span>{t.settings.about.shareQr}</span>
                     </button>
+                  </div>
+
+                  {/* Copyable Engine Diagnostics Card (سجل التشخيص) */}
+                  <div
+                    className="rounded-2xl p-4 space-y-2.5"
+                    style={{ backgroundColor: 'var(--card)', border: '1px solid var(--border)' }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Terminal className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                        <span className="text-[13.5px] font-bold" style={{ color: 'var(--text)' }}>
+                          {isRTL ? 'سجل التشخيص' : 'Engine Diagnostics'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={loadingDiag}
+                          onClick={() => {
+                            setLoadingDiag(true);
+                            void refreshDiagnostics().finally(() => setLoadingDiag(false));
+                          }}
+                          className="min-h-[32px] px-2.5 rounded-lg flex items-center gap-1 text-[11.5px] font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--bg-elevated)',
+                            color: 'var(--text-secondary)',
+                            border: '1px solid var(--border)',
+                          }}
+                        >
+                          <RefreshCw className={`w-3 h-3 ${loadingDiag ? 'animate-spin' : ''}`} />
+                          <span>{isRTL ? 'تحديث' : 'Refresh'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const text = [
+                              `App: ${installedAppInfo.packageId} v${installedAppInfo.versionName} (${installedAppInfo.versionCode})`,
+                              `yt-dlp init: ${diagnostics?.ytDlpInitOk ? 'OK' : `FAIL (${diagnostics?.ytDlpInitError ?? 'unknown'})`}`,
+                              `yt-dlp version: ${diagnostics?.ytDlpVersion ?? 'unknown'}`,
+                              `FFmpeg init: ${diagnostics?.ffmpegInitOk ? 'OK' : `FAIL (${diagnostics?.ffmpegInitError ?? 'unknown'})`}`,
+                              `Last op: ${diagnostics?.lastOperation ?? 'none'}`,
+                              `Last error: ${diagnostics?.lastError ?? 'none'}`,
+                            ].join('\n');
+                            void writeClipboardText(text).then((ok) => {
+                              showToast(
+                                ok
+                                  ? isRTL
+                                    ? 'تم نسخ سجل التشخيص'
+                                    : 'Diagnostics copied'
+                                  : isRTL
+                                  ? 'تعذّر النسخ'
+                                  : 'Copy failed',
+                                ok ? 'success' : 'danger'
+                              );
+                            });
+                          }}
+                          className="min-h-[32px] px-2.5 rounded-lg flex items-center gap-1 text-[11.5px] font-bold cursor-pointer"
+                          style={{ backgroundColor: '#E5BC8A', color: '#1A140F' }}
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>{isRTL ? 'نسخ' : 'Copy'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      dir="ltr"
+                      className="rounded-xl p-3 text-[11px] font-mono-tech space-y-1 break-words selectable-text"
+                      style={{
+                        backgroundColor: 'var(--bg-elevated)',
+                        color: 'var(--text-secondary)',
+                        border: '1px solid var(--border)',
+                      }}
+                    >
+                      <div>
+                        yt-dlp:{' '}
+                        <span style={{ color: diagnostics?.ytDlpInitOk ? 'var(--success)' : 'var(--danger)' }}>
+                          {diagnostics
+                            ? diagnostics.ytDlpInitOk
+                              ? `OK (${diagnostics.ytDlpVersion})`
+                              : `ERROR: ${diagnostics.ytDlpInitError ?? 'failed'}`
+                            : 'loading…'}
+                        </span>
+                      </div>
+                      <div>
+                        FFmpeg:{' '}
+                        <span style={{ color: diagnostics?.ffmpegInitOk ? 'var(--success)' : 'var(--danger)' }}>
+                          {diagnostics
+                            ? diagnostics.ffmpegInitOk
+                              ? 'OK'
+                              : `ERROR: ${diagnostics.ffmpegInitError ?? 'failed'}`
+                            : 'loading…'}
+                        </span>
+                      </div>
+                      <div>
+                        Last error:{' '}
+                        <span style={{ color: diagnostics?.lastError ? 'var(--danger)' : 'var(--text-muted)' }}>
+                          {diagnostics?.lastError
+                            ? `[${diagnostics.lastOperation ?? 'op'}] ${diagnostics.lastError}`
+                            : 'None'}
+                        </span>
+                      </div>
+                    </div>
                   </div>
 
                   {/* Ecosystem Footer Card */}

@@ -8,6 +8,8 @@ import {
   Film,
   FolderOpen,
   Image as ImageIcon,
+  RefreshCw,
+  RotateCcw,
   Square,
   X,
 } from 'lucide-react';
@@ -21,14 +23,20 @@ type SheetMode = 'video' | 'audio' | 'subtitle' | 'carousel';
 export const ShareSheet: React.FC = () => {
   const {
     t,
+    isRTL,
     settings,
     activeAnalysis,
+    isAnalyzing,
+    analyzeAndOpenSheet,
+    updateYtDlpEngine,
     closeShareSheet,
     startDownload,
     openDialog,
     showToast,
     setActiveTab,
   } = useRasidStore();
+
+  const [updatingEngine, setUpdatingEngine] = useState(false);
 
   const [mode, setMode] = useState<SheetMode>('video');
   const [selectedFormatId, setSelectedFormatId] = useState<string>('');
@@ -267,6 +275,64 @@ export const ShareSheet: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {/* Real Runtime Error Card (Zero Silent Fallbacks) */}
+            {activeAnalysis.analysisError && (
+              <div
+                className="mx-5 mb-3 rounded-2xl p-3.5 space-y-3 shrink-0"
+                style={{
+                  backgroundColor: 'var(--danger-soft)',
+                  border: '1px solid var(--danger)',
+                }}
+              >
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--danger)' }} />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="text-[12.5px] font-bold" style={{ color: 'var(--danger)' }}>
+                      {isRTL ? 'فشل استخراج بيانات الرابط' : 'Failed to extract media info'}
+                    </div>
+                    <div
+                      dir="ltr"
+                      className="text-[11px] font-mono-tech break-words selectable-text"
+                      style={{ color: 'var(--text)' }}
+                    >
+                      {activeAnalysis.analysisError}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isAnalyzing}
+                    onClick={() => {
+                      void analyzeAndOpenSheet(activeAnalysis.sourceUrl);
+                    }}
+                    className="flex-1 min-h-[40px] px-3 rounded-xl flex items-center justify-center gap-1.5 text-[12.5px] font-bold cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: '#E5BC8A', color: '#1A140F' }}
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 ${isAnalyzing ? 'animate-spin' : ''}`} />
+                    <span>{isRTL ? 'إعادة المحاولة' : 'Retry'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={updatingEngine}
+                    onClick={() => {
+                      setUpdatingEngine(true);
+                      void updateYtDlpEngine().finally(() => setUpdatingEngine(false));
+                    }}
+                    className="flex-1 min-h-[40px] px-3 rounded-xl flex items-center justify-center gap-1.5 text-[12.5px] font-semibold cursor-pointer disabled:opacity-50"
+                    style={{
+                      backgroundColor: 'var(--card)',
+                      color: 'var(--text)',
+                      border: '1px solid var(--border-strong)',
+                    }}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${updatingEngine ? 'animate-spin' : ''}`} />
+                    <span>{isRTL ? 'تحديث yt-dlp' : 'Update yt-dlp'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Duplicate Guard Warning */}
             {activeAnalysis.duplicateOfId && (
@@ -742,7 +808,12 @@ export const ShareSheet: React.FC = () => {
             >
               <button
                 type="button"
-                disabled={mode === 'carousel' && selectedSlideIds.size === 0}
+                disabled={
+                  Boolean(activeAnalysis.analysisError) ||
+                  (mode === 'carousel'
+                    ? selectedSlideIds.size === 0
+                    : activeAnalysis.formats.length === 0)
+                }
                 onClick={handleConfirmDownload}
                 className="w-full min-h-[52px] rounded-2xl px-4 flex items-center justify-center gap-2.5 text-[15px] font-bold transition-transform active:scale-[0.985] disabled:opacity-45 cursor-pointer"
                 style={{

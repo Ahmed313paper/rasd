@@ -73,6 +73,7 @@ export interface MediaAnalysis {
   hasLyrics: boolean;
   duplicateOfId?: string | null;
   duplicatePath?: string | null;
+  analysisError?: string | null;
 }
 
 export interface DownloadItem {
@@ -183,6 +184,16 @@ export interface CookiesLoginResult {
   username?: string;
 }
 
+export interface EngineDiagnostics {
+  ytDlpInitOk: boolean;
+  ytDlpInitError: string | null;
+  ytDlpVersion: string;
+  ffmpegInitOk: boolean;
+  ffmpegInitError: string | null;
+  lastError: string | null;
+  lastOperation: string | null;
+}
+
 export interface ProgressEventPayload {
   id: string;
   status: DownloadStatus;
@@ -194,4 +205,5 @@ export interface ProgressEventPayload {
   completedAt?: number;
   errorMessage?: string;
   justCompletedAt?: number;
+  filePath?: string;
 }

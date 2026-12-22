@@ -10,6 +10,7 @@ import type {
   CookiesLoginResult,
   DownloadItem,
   DownloadRequest,
+  EngineDiagnostics,
   InstalledAppInfo,
   MediaAnalysis,
   ProgressEventPayload,
@@ -98,6 +99,8 @@ interface RawCapacitorRasidPlugin {
   exportJsonBackup(options: { filename: string; content: string }): Promise<{ exported: boolean }>;
   importJsonBackup(): Promise<{ content: string | null }>;
   readClipboardText(): Promise<{ text: string | null }>;
+  writeClipboardText(options: { text: string }): Promise<{ copied: boolean }>;
+  getDiagnostics(): Promise<EngineDiagnostics>;
   addListener(
     eventName: 'downloadProgress',
     listenerFunc: (payload: ProgressEventPayload) => void
@@ -164,17 +167,17 @@ export async function getInstalledAppInfo(): Promise<InstalledAppInfo> {
 export async function readClipboardText(): Promise<string | null> {
   if (detectNativePlatform()) {
     try {
-      const res = await Clipboard.read();
-      if (res?.value && res.value.trim()) {
-        return res.value.trim();
-      }
-    } catch {
-      // Fall back to Kotlin ClipboardManager
-    }
-    try {
       const nativeRes = await CapacitorRasidNative.readClipboardText();
       if (nativeRes?.text && nativeRes.text.trim()) {
         return nativeRes.text.trim();
+      }
+    } catch {
+      // Fall back to @capacitor/clipboard
+    }
+    try {
+      const res = await Clipboard.read();
+      if (res?.value && res.value.trim()) {
+        return res.value.trim();
       }
     } catch {
       // Fall back to browser API
@@ -190,6 +193,61 @@ export async function readClipboardText(): Promise<string | null> {
     }
   }
   return null;
+}
+
+export async function writeClipboardText(text: string): Promise<boolean> {
+  if (detectNativePlatform()) {
+    try {
+      const res = await CapacitorRasidNative.writeClipboardText({ text });
+      if (res?.copied) return true;
+    } catch {
+      // Fall back to @capacitor/clipboard
+    }
+    try {
+      await Clipboard.write({ string: text });
+      return true;
+    } catch {
+      // Fall back to browser API
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function getEngineDiagnostics(): Promise<EngineDiagnostics> {
+  if (detectNativePlatform()) {
+    try {
+      return await CapacitorRasidNative.getDiagnostics();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return {
+        ytDlpInitOk: false,
+        ytDlpInitError: msg,
+        ytDlpVersion: 'unknown',
+        ffmpegInitOk: false,
+        ffmpegInitError: msg,
+        lastError: msg,
+        lastOperation: 'getDiagnostics',
+      };
+    }
+  }
+  return {
+    ytDlpInitOk: true,
+    ytDlpInitError: null,
+    ytDlpVersion: 'web-preview',
+    ffmpegInitOk: true,
+    ffmpegInitError: null,
+    lastError: null,
+    lastOperation: null,
+  };
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
@@ -246,80 +304,58 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
 
     async analyzeUrl(url: string, existingDownloads?: DownloadItem[]): Promise<MediaAnalysis> {
       const sanitized = sanitizeLink(url);
-      let nativeMeta: Partial<MediaAnalysis> = {};
-      try {
-        const res = await CapacitorRasidNative.analyzeUrl({ url: sanitized.cleanUrl || url });
-        nativeMeta = {
-          title: res.title,
-          channel: res.channel,
-          durationSec: res.durationSec,
-          mediaType: res.mediaType,
-          formats: res.formats,
-        };
-      } catch {
-        // Keep clean sanitized metadata if extractor returned partial result
-      }
-
       const list = existingDownloads ?? downloads;
       const existing = list.find(
         (d) => d.videoId === sanitized.videoId && d.status === 'completed'
       );
 
-      const defaultFormats: MediaAnalysis['formats'] = [
-        {
-          id: 'best-1080p-h264',
-          label: '1080p MP4 (H.264 + AAC)',
-          badge: 'Editor-Safe',
-          kind: 'video',
-          resolution: '1080p',
-          fps: 30,
-          codec: 'H.264 + AAC',
-          container: 'mp4',
-          estimatedBytes: 0,
-          recommended: true,
-          editorSafeCompatible: true,
-        },
-        {
-          id: 'best-720p-h264',
-          label: '720p MP4 (H.264 + AAC)',
-          kind: 'video',
-          resolution: '720p',
-          fps: 30,
-          codec: 'H.264 + AAC',
-          container: 'mp4',
-          estimatedBytes: 0,
-          editorSafeCompatible: true,
-        },
-        {
-          id: 'best-audio-m4a',
-          label: 'Audio M4A (Best)',
-          kind: 'audio',
-          bitrate: '128–256 kbps',
-          codec: 'AAC',
-          container: 'm4a',
-          estimatedBytes: 0,
-          recommended: true,
-        },
-      ];
-
-      return {
-        id: `an_${Date.now()}`,
-        videoId: sanitized.videoId ?? `url_${Date.now()}`,
-        sourceUrl: sanitized.originalUrl,
-        cleanUrl: sanitized.cleanUrl,
-        removedTrackers: sanitized.removedTrackers,
-        platform: sanitized.platform,
-        mediaType: nativeMeta.mediaType ?? (sanitized.platform === 'instagram' ? 'reel' : 'video'),
-        title: nativeMeta.title || sanitized.cleanUrl,
-        channel: nativeMeta.channel || sanitized.platform.toUpperCase(),
-        durationSec: nativeMeta.durationSec ?? 0,
-        thumbTheme: sanitized.platform === 'instagram' ? 'reel' : 'youtube',
-        formats: nativeMeta.formats && nativeMeta.formats.length > 0 ? nativeMeta.formats : defaultFormats,
-        subtitles: [],
-        hasLyrics: false,
-        duplicateOfId: existing?.id ?? null,
-        duplicatePath: existing?.filePath ?? null,
-      };
+      try {
+        const res = await CapacitorRasidNative.analyzeUrl({ url: sanitized.cleanUrl || url });
+        const realFormats = Array.isArray(res.formats) ? res.formats : [];
+        return {
+          id: `an_${Date.now()}`,
+          videoId: sanitized.videoId ?? `url_${Date.now()}`,
+          sourceUrl: sanitized.originalUrl,
+          cleanUrl: res.cleanUrl || sanitized.cleanUrl,
+          removedTrackers: sanitized.removedTrackers,
+          platform: sanitized.platform,
+          mediaType: res.mediaType ?? (sanitized.platform === 'instagram' ? 'reel' : 'video'),
+          title: res.title || sanitized.cleanUrl,
+          channel: res.channel || sanitized.platform.toUpperCase(),
+          durationSec: res.durationSec ?? 0,
+          thumbTheme: sanitized.platform === 'instagram' ? 'reel' : 'youtube',
+          formats: realFormats,
+          subtitles: [],
+          hasLyrics: false,
+          duplicateOfId: existing?.id ?? null,
+          duplicatePath: existing?.filePath ?? null,
+          analysisError:
+            realFormats.length === 0
+              ? 'yt-dlp returned no downloadable formats for this link.'
+              : null,
+        };
+      } catch (e) {
+        const exactError = e instanceof Error ? e.message : String(e);
+        return {
+          id: `an_${Date.now()}`,
+          videoId: sanitized.videoId ?? `url_${Date.now()}`,
+          sourceUrl: sanitized.originalUrl,
+          cleanUrl: sanitized.cleanUrl,
+          removedTrackers: sanitized.removedTrackers,
+          platform: sanitized.platform,
+          mediaType: sanitized.platform === 'instagram' ? 'reel' : 'video',
+          title: sanitized.cleanUrl,
+          channel: sanitized.platform.toUpperCase(),
+          durationSec: 0,
+          thumbTheme: sanitized.platform === 'instagram' ? 'reel' : 'youtube',
+          formats: [],
+          subtitles: [],
+          hasLyrics: false,
+          duplicateOfId: existing?.id ?? null,
+          duplicatePath: existing?.filePath ?? null,
+          analysisError: exactError || 'Failed to analyze URL with yt-dlp.',
+        };
+      }
     },
 
     async startDownload(request: DownloadRequest): Promise<DownloadItem> {
@@ -364,7 +400,12 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
         durationSec: request.analysis.durationSec,
         thumbTheme: request.analysis.thumbTheme,
         hasSubtitles: Boolean(request.subtitleLang),
-        subtitleFormat: request.dualWriteLyrics ? 'LRC + USLT' : undefined,
+        subtitleFormat:
+          request.mode === 'audio' && request.dualWriteLyrics
+            ? 'LRC + USLT'
+            : request.mode === 'subtitle' || Boolean(request.subtitleLang)
+            ? 'SRT'
+            : undefined,
         createdAt: Date.now(),
         editorSafe: request.editorSafe,
       };
@@ -597,14 +638,15 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
               ? {
                   ...item,
                   status: p.status,
-                  progress: p.progress,
-                  downloadedBytes: p.downloadedBytes,
-                  totalBytes: p.totalBytes,
+                  progress: p.progress >= 0 ? p.progress : item.progress,
+                  downloadedBytes: p.downloadedBytes || item.downloadedBytes,
+                  totalBytes: p.totalBytes || item.totalBytes,
                   speedBps: p.speedBps,
                   etaSec: p.etaSec,
                   completedAt: p.completedAt ?? item.completedAt,
                   justCompletedAt: p.justCompletedAt ?? item.justCompletedAt,
                   errorMessage: p.errorMessage,
+                  filePath: p.filePath ?? item.filePath,
                 }
               : item
           );

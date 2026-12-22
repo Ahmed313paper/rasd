@@ -242,6 +242,21 @@ export const DownloadCard = React.memo<DownloadCardProps>(
               />
             </div>
 
+            {/* Explicit error box when download fails */}
+            {isFailed && item.errorMessage && (
+              <div
+                dir="ltr"
+                className="mt-2 rounded-xl px-2.5 py-2 text-[11px] font-mono-tech break-words selectable-text"
+                style={{
+                  backgroundColor: 'var(--danger-soft)',
+                  color: 'var(--danger)',
+                  border: '1px solid var(--danger)',
+                }}
+              >
+                {item.errorMessage}
+              </div>
+            )}
+
             {/* Action Row (hidden during Multi-Select so taps exclusively toggle selection) */}
             {!isMultiSelect && (
               <div className="mt-2.5 flex items-center justify-between gap-2">
