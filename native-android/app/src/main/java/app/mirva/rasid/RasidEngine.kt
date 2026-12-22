@@ -38,7 +38,8 @@ data class ParsedFormat(
     val isApproximateSize: Boolean,
     val recommended: Boolean,
     val editorSafeCompatible: Boolean,
-    val directUrl: String? = null
+    val directUrl: String? = null,
+    val audioUrl: String? = null
 ) {
     fun toJsObject(): JSObject = JSObject().apply {
         put("id", id)
@@ -56,6 +57,7 @@ data class ParsedFormat(
         put("recommended", recommended)
         put("editorSafeCompatible", editorSafeCompatible)
         if (!directUrl.isNullOrBlank()) put("directUrl", directUrl)
+        if (!audioUrl.isNullOrBlank()) put("audioUrl", audioUrl)
     }
 }
 
@@ -72,6 +74,7 @@ data class AnalyzedMedia(
     val thumbnailDataUri: String?,
     val playerClient: String?, // winning YouTube player_client for download parity
     val formats: List<ParsedFormat>,
+    val extractor: String = "ytdlp",
     val cachedAtMs: Long = System.currentTimeMillis()
 ) {
     fun toJsObject(): JSObject = JSObject().apply {
@@ -85,6 +88,7 @@ data class AnalyzedMedia(
         put("durationSec", durationSec)
         put("thumbnail", thumbnailDataUri ?: thumbnailUrl ?: "")
         if (!playerClient.isNullOrBlank()) put("playerClient", playerClient)
+        put("extractor", extractor)
         val arr = JSArray()
         formats.forEach { arr.put(it.toJsObject()) }
         put("formats", arr)
@@ -227,26 +231,49 @@ object RasidEngine {
             }
         }
 
-        // Tier 1: Sub-second native HTTP extractor (YouTube InnerTube)
-        when (val fast = FastMetadataExtractor.tryFastExtract(context, rawUrl, cleanUrl)) {
-            is FastExtractResult.Success -> {
-                analysisCache[cleanUrl] = fast.media
-                return fast.media
-            }
-            is FastExtractResult.LoginRequired -> {
-                throw IllegalStateException("ERROR: [${fast.platform}] ${fast.reason}")
-            }
-            is FastExtractResult.Fallback -> {
-                Log.d(TAG, "Tier 1 fallback -> Tier 2 yt-dlp: ${fast.reason}")
+        val platform = detectPlatform(cleanUrl)
+
+        // Layer 1A: Fast No-Login Instagram Embed Extractor (zero Python startup)
+        if (platform == "instagram") {
+            val igDirect = InstagramEmbedExtractor.tryExtract(rawUrl, cleanUrl)
+            if (igDirect != null) {
+                analysisCache[cleanUrl] = igDirect
+                return igDirect
             }
         }
 
-        // Tier 2: Single yt-dlp subprocess fallback (never multiple sequential spawns!)
+        // Layer 1B: Fast No-Login YouTube Extractor via NewPipeExtractor (zero Python startup)
+        if (isYouTubeUrl(cleanUrl)) {
+            val ytNewPipe = YouTubeDirectExtractor.tryExtract(rawUrl, cleanUrl)
+            if (ytNewPipe != null) {
+                analysisCache[cleanUrl] = ytNewPipe
+                return ytNewPipe
+            }
+
+            // Layer 1C: Direct InnerTube HTTP fallback
+            when (val fast = FastMetadataExtractor.tryFastExtract(context, rawUrl, cleanUrl)) {
+                is FastExtractResult.Success -> {
+                    val tagged = fast.media.copy(extractor = "innertube")
+                    analysisCache[cleanUrl] = tagged
+                    return tagged
+                }
+                is FastExtractResult.LoginRequired -> {
+                    // Only skip Layer 2 if no local YouTube cookies are saved
+                    if (findCookieFile(context, "youtube") == null) {
+                        throw IllegalStateException("ERROR: [${fast.platform}] ${fast.reason}")
+                    }
+                }
+                is FastExtractResult.Fallback -> {
+                    Log.d(TAG, "Layer 1 YouTube fallback -> Layer 2 yt-dlp: ${fast.reason}")
+                }
+            }
+        }
+
+        // Layer 2: Final Fallback — Single yt-dlp subprocess (+ local cookies if saved)
         if (!ensureInitialized(context.applicationContext)) {
             throw IllegalStateException(ytDlpInitError ?: "YoutubeDL engine failed to initialize")
         }
 
-        val platform = detectPlatform(cleanUrl)
         val cookieFile = findCookieFile(context, platform)
         val combinedClient = if (isYouTubeUrl(cleanUrl)) "android_vr,android,ios" else null
 

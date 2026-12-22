@@ -19,6 +19,7 @@ import {
   formatResolutionLabel,
   parseCodecLabel,
 } from './formatMetadata';
+import { parseInstagramEmbedHtml, unescapeEmbedUrl } from './instagramEmbedParser';
 
 test('linkSanitizer removes YouTube and Instagram tracking params while preserving video id', () => {
   const yt = sanitizeLink('https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abc123&utm_source=share&feature=youtu.be');
@@ -233,4 +234,40 @@ test('formatMetadata normalizes vertical resolutions, real codec labels, 3-tier 
     'https://www.instagram.com/reel/ABC123/?igsh=xyz'
   );
   assert.equal(extractUrlFromClipboardText('لا يوجد رابط هنا'), null);
+});
+
+test('instagramEmbedParser extracts Reel video URL with unescaping, handles missing size, and detects private/login walls', () => {
+  const reelHtml = `
+    <html>
+      <script>
+        window.__additionalDataLoaded('extra', {"gql_data":{"shortcode_media":{
+          "dimensions":{"height":1920,"width":1080},
+          "owner":{"username":"mirva_studio"},
+          "edge_media_to_caption":{"edges":[{"node":{"text":"Desert sunset reel shot in 4K"}}]},
+          "display_url":"https:\\/\\/scontent.cdninstagram.com\\/thumb.jpg?oh=1\\u0026oe=2",
+          "video_url":"https:\\/\\/scontent.cdninstagram.com\\/v\\/reel.mp4?efg=1\\u0026_nc_ht=scontent&amp;oe=99"
+        }}});
+      </script>
+    </html>
+  `;
+  const parsed = parseInstagramEmbedHtml(reelHtml);
+  assert.equal(parsed.status, 'ok');
+  assert.equal(parsed.title, 'Desert sunset reel shot in 4K');
+  assert.equal(parsed.author, 'mirva_studio');
+  assert.equal(parsed.width, 1080);
+  assert.equal(parsed.height, 1920);
+  assert.equal(
+    parsed.videoUrl,
+    'https://scontent.cdninstagram.com/v/reel.mp4?efg=1&_nc_ht=scontent&oe=99'
+  );
+  assert.equal(formatResolutionLabel(parsed.width, parsed.height), '1080p');
+  assert.equal(formatEstimatedSize(null, true, 'ar'), 'يُحسب أثناء التحميل');
+
+  const unescaped = unescapeEmbedUrl('https:\\/\\/cdn.example.com\\/a.mp4?x=1\\u0026y=2&amp;z=3');
+  assert.equal(unescaped, 'https://cdn.example.com/a.mp4?x=1&y=2&z=3');
+
+  const privateHtml = `<html><body><div>This account is private. Log in to Instagram to see photos and videos.</div></body></html>`;
+  const privateRes = parseInstagramEmbedHtml(privateHtml);
+  assert.equal(privateRes.status, 'private_or_login');
+  assert.equal(privateRes.slides.length, 0);
 });

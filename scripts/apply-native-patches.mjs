@@ -379,6 +379,20 @@ function resolveBuildSha() {
   }
 }
 
+function patchRootBuildGradle() {
+  const rootGradlePath = path.join(androidDir, 'build.gradle');
+  if (!fs.existsSync(rootGradlePath)) return;
+  let content = fs.readFileSync(rootGradlePath, 'utf8');
+  if (!content.includes('jitpack.io')) {
+    content = content.replace(
+      /(allprojects\s*\{[\s\S]*?repositories\s*\{)/,
+      `$1\n        maven { url "https://jitpack.io" }`
+    );
+    fs.writeFileSync(rootGradlePath, content, 'utf8');
+    console.log('[rasid-patch] Added JitPack repository to android/build.gradle.');
+  }
+}
+
 function patchAppBuildGradle() {
   const gradlePath = path.join(androidDir, 'app', 'build.gradle');
   if (!fs.existsSync(gradlePath)) return;
@@ -410,6 +424,12 @@ function patchAppBuildGradle() {
     content = content.replace(
       /(android\s*\{)/,
       `$1\n    buildFeatures {\n        buildConfig = true\n    }`
+    );
+  }
+  if (!content.includes('coreLibraryDesugaringEnabled')) {
+    content = content.replace(
+      /(android\s*\{)/,
+      `$1\n    compileOptions {\n        coreLibraryDesugaringEnabled true\n    }`
     );
   }
 
@@ -468,7 +488,25 @@ function patchAppBuildGradle() {
     }
   }
 
-  // Wire youtubedl-android (0.17.4 — avoids 0.18.1 librubberband/libc++_shared.so omission) & Kotlin coroutines
+  // Wire OkHttp, NewPipeExtractor (v0.27.2), coreLibraryDesugaring, youtubedl-android (0.17.4) & Kotlin coroutines
+  if (!content.includes('desugar_jdk_libs_nio')) {
+    content = content.replace(
+      /(dependencies\s*\{)/,
+      `$1\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs_nio:2.1.4"`
+    );
+  }
+  if (!content.includes('com.squareup.okhttp3:okhttp')) {
+    content = content.replace(
+      /(dependencies\s*\{)/,
+      `$1\n    implementation "com.squareup.okhttp3:okhttp:4.12.0"`
+    );
+  }
+  if (!content.includes('TeamNewPipe:NewPipeExtractor')) {
+    content = content.replace(
+      /(dependencies\s*\{)/,
+      `$1\n    implementation "com.github.TeamNewPipe:NewPipeExtractor:v0.27.2"`
+    );
+  }
   if (!content.includes('io.github.junkfood02.youtubedl-android')) {
     content = content.replace(
       /(dependencies\s*\{)/,
@@ -479,7 +517,7 @@ function patchAppBuildGradle() {
   }
 
   fs.writeFileSync(gradlePath, content, 'utf8');
-  console.log(`[rasid-patch] Patched app/build.gradle (v${versionName}, versionCode=${versionCode}, signingConfigs.rasid, arm64-v8a, youtubedl-android:0.17.4).`);
+  console.log(`[rasid-patch] Patched app/build.gradle (v${versionName}, versionCode=${versionCode}, NewPipeExtractor:v0.27.2, OkHttp:4.12.0, youtubedl-android:0.17.4).`);
 }
 
 if (!fs.existsSync(androidDir)) {
@@ -508,7 +546,8 @@ console.log(`[rasid-patch] Synced RASID adaptive icons, legacy mipmap PNGs, dark
 // 3. Merge AndroidManifest.xml
 patchAndroidManifest();
 
-// 4. Patch android/app/build.gradle
+// 4. Patch android/build.gradle (JitPack) & android/app/build.gradle
+patchRootBuildGradle();
 patchAppBuildGradle();
 
 // 5. Final Verification Checklist

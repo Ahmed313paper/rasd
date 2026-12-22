@@ -77,6 +77,7 @@ interface RawCapacitorRasidPlugin {
     durationSec?: number;
     thumbnail?: string;
     playerClient?: string;
+    extractor?: string;
     mediaType?: MediaAnalysis['mediaType'];
     formats?: MediaAnalysis['formats'];
   }>;
@@ -335,6 +336,7 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
           thumbTheme: sanitized.platform === 'instagram' ? 'reel' : 'youtube',
           thumbnailUrl: res.thumbnail || undefined,
           playerClient: res.playerClient || undefined,
+          extractor: res.extractor || undefined,
           formats: realFormats,
           subtitles: [],
           hasLyrics: false,
@@ -431,7 +433,9 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
         url: request.analysis.cleanUrl,
         mode: request.mode,
         formatId: request.formatId ?? chosenFormat?.id ?? '',
+        extractor: request.analysis.extractor ?? 'ytdlp',
         directUrl: chosenFormat?.directUrl ?? '',
+        audioUrl: chosenFormat?.audioUrl ?? '',
         editorSafe: request.editorSafe,
         dualWriteLyrics: request.dualWriteLyrics,
         targetDirectory: targetDir,

@@ -37,6 +37,7 @@ export interface FormatOption {
   recommended?: boolean;
   editorSafeCompatible?: boolean;
   directUrl?: string;
+  audioUrl?: string;
 }
 
 export interface SubtitleTrack {
@@ -76,6 +77,7 @@ export interface MediaAnalysis {
   hasLyrics: boolean;
   thumbnailUrl?: string;
   playerClient?: string;
+  extractor?: string;
   isLoading?: boolean;
   duplicateOfId?: string | null;
   duplicatePath?: string | null;
