@@ -1,0 +1,709 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { getTranslations, type Translations } from '../i18n/translations';
+import { useBackGuard } from '../hooks/useBackGuard';
+import { detectNativePlatform, isStandalonePwa, rasidBridge } from '../native/rasidBridge';
+import { DEFAULT_SETTINGS, buildDemoAnalysis, type DEMO_URLS } from '../native/sampleData';
+import type {
+  AppSettings,
+  DownloadItem,
+  DownloadRequest,
+  MediaAnalysis,
+  RootTab,
+  SettingsSubPage,
+  StorageStats,
+  ThemeMode,
+  TrashItem,
+} from '../types/rasid';
+import { sanitizeLink } from '../utils/linkSanitizer';
+
+const SETTINGS_STORAGE_KEY = 'rasid.v1.settings';
+
+export type ActiveDialog =
+  | { type: 'apk' }
+  | { type: 'cookies'; platform: 'instagram' | 'facebook' }
+  | { type: 'dirPicker' }
+  | { type: 'qr' }
+  | { type: 'deleteConfirm'; ids: string[] }
+  | null;
+
+export interface ToastMessage {
+  id: string;
+  text: string;
+  tone: 'neutral' | 'accent' | 'danger' | 'success';
+}
+
+interface RasidContextValue {
+  settings: AppSettings;
+  t: Translations;
+  isRTL: boolean;
+  isNative: boolean;
+  isStandalone: boolean;
+  updateSettings: (patch: Partial<AppSettings>) => void;
+  cycleTheme: () => void;
+  activeTab: RootTab;
+  setActiveTab: (tab: RootTab) => void;
+  settingsSubPage: SettingsSubPage;
+  openSettingsSubPage: (page: Exclude<SettingsSubPage, null>) => void;
+  closeSettingsSubPage: () => void;
+  downloads: DownloadItem[];
+  trash: TrashItem[];
+  storageStats: StorageStats;
+  refreshStorageStats: () => Promise<void>;
+  activeAnalysis: MediaAnalysis | null;
+  isAnalyzing: boolean;
+  lastSanitizeInfo: { cleanUrl: string; removedCount: number; trackers: string[] } | null;
+  analyzeAndOpenSheet: (rawUrl: string) => Promise<boolean>;
+  openDemoSheet: (key: keyof typeof DEMO_URLS) => void;
+  closeShareSheet: () => void;
+  startDownload: (request: DownloadRequest) => Promise<void>;
+  pauseDownload: (id: string) => Promise<void>;
+  resumeDownload: (id: string) => Promise<void>;
+  cancelDownload: (id: string) => Promise<void>;
+  batchPause: (ids: string[]) => Promise<void>;
+  batchResume: (ids: string[]) => Promise<void>;
+  deleteItems: (ids: string[], permanent: boolean) => Promise<void>;
+  restoreItems: (ids: string[]) => Promise<void>;
+  emptyTrash: () => Promise<void>;
+  cleanTempParts: () => Promise<void>;
+  updateYtDlpEngine: () => Promise<void>;
+  openInMada: (filePath: string) => Promise<void>;
+  connectCookies: (platform: 'instagram' | 'facebook') => Promise<void>;
+  selectedIds: Set<string>;
+  isMultiSelect: boolean;
+  toggleSelection: (id: string) => void;
+  enterMultiSelect: (initialId: string) => void;
+  exitMultiSelect: () => void;
+  activeDialog: ActiveDialog;
+  openDialog: (dialog: ActiveDialog) => void;
+  closeDialog: () => void;
+  toast: ToastMessage | null;
+  showToast: (text: string, tone?: ToastMessage['tone']) => void;
+  triggerBack: () => void;
+  exportSettingsJson: () => void;
+  importSettingsJson: (jsonText: string) => boolean;
+}
+
+const RasidContext = createContext<RasidContextValue | null>(null);
+
+function loadInitialSettings(): AppSettings {
+  if (typeof window === 'undefined') return DEFAULT_SETTINGS;
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      cookiesConfigured: {
+        ...DEFAULT_SETTINGS.cookiesConfigured,
+        ...(parsed.cookiesConfigured ?? {}),
+      },
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+const THEME_META_COLOR: Record<ThemeMode, string> = {
+  oled: '#000000',
+  dark: '#141210',
+  light: '#FAF6F0',
+};
+
+export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [settings, setSettings] = useState<AppSettings>(loadInitialSettings);
+  const [activeTab, setActiveTabState] = useState<RootTab>('home');
+  const [settingsSubPage, setSettingsSubPage] = useState<SettingsSubPage>(null);
+  const [downloads, setDownloads] = useState<DownloadItem[]>([]);
+  const [trash, setTrash] = useState<TrashItem[]>([]);
+  const [storageStats, setStorageStats] = useState<StorageStats>({
+    totalDownloadedFiles: 0,
+    totalDownloadedBytes: 0,
+    tempPartsBytes: 0,
+    tempPartsCount: 0,
+    freeDeviceBytes: 42.8 * 1024 * 1024 * 1024,
+    engineVersion: DEFAULT_SETTINGS.ytDlpVersion,
+  });
+
+  const [activeAnalysis, setActiveAnalysis] = useState<MediaAnalysis | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [lastSanitizeInfo, setLastSanitizeInfo] = useState<{
+    cleanUrl: string;
+    removedCount: number;
+    trackers: string[];
+  } | null>(null);
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [activeDialog, setActiveDialog] = useState<ActiveDialog>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const isNative = useMemo(() => detectNativePlatform(), []);
+  const isStandalone = useMemo(() => isStandalonePwa(), []);
+  const t = useMemo(() => getTranslations(settings.language), [settings.language]);
+  const isRTL = settings.language === 'ar';
+
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
+  const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'neutral') => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ id: `${Date.now()}`, text, tone });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  // Sync theme, RTL/LTR direction, and meta theme-color
+  useEffect(() => {
+    const html = document.documentElement;
+    html.setAttribute('data-theme', settings.theme);
+    html.setAttribute('lang', settings.language);
+    html.setAttribute('dir', settings.language === 'ar' ? 'rtl' : 'ltr');
+    if (settings.theme === 'light') {
+      html.classList.remove('dark');
+    } else {
+      html.classList.add('dark');
+    }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', THEME_META_COLOR[settings.theme]);
+    }
+    rasidBridge.setSystemBarsTheme(settings.theme);
+    try {
+      window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // ignore storage errors
+    }
+  }, [settings]);
+
+  const refreshStorageStats = useCallback(async () => {
+    const stats = await rasidBridge.getStorageStats(settings.ytDlpVersion);
+    setStorageStats(stats);
+  }, [settings.ytDlpVersion]);
+
+  // Initial data load & throttled progress listener
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      const [dl, tr] = await Promise.all([
+        rasidBridge.getDownloads(),
+        rasidBridge.getTrash(),
+      ]);
+      if (!mounted) return;
+      setDownloads(dl);
+      setTrash(tr);
+      const stats = await rasidBridge.getStorageStats(settings.ytDlpVersion);
+      if (mounted) setStorageStats(stats);
+
+      rasidBridge.markUiReady();
+      const pendingShare = await rasidBridge.consumePendingShareUrl();
+      if (pendingShare && mounted) {
+        const analysis = await rasidBridge.analyzeUrl(pendingShare, dl);
+        if (mounted) setActiveAnalysis(analysis);
+      }
+    })();
+
+    const unsubProgress = rasidBridge.addListener('downloadProgress', (payload) => {
+      setDownloads((prev) =>
+        prev.map((item) => {
+          if (item.id !== payload.id) return item;
+          if (payload.status === 'completed' && item.status !== 'completed') {
+            showToast(tRef.current.toasts.downloadCompleted(item.title), 'success');
+          }
+          return {
+            ...item,
+            status: payload.status,
+            progress: payload.progress,
+            downloadedBytes: payload.downloadedBytes,
+            totalBytes: payload.totalBytes,
+            speedBps: payload.speedBps,
+            etaSec: payload.etaSec,
+            completedAt: payload.completedAt ?? item.completedAt,
+            justCompletedAt: payload.justCompletedAt ?? item.justCompletedAt,
+            errorMessage: payload.errorMessage,
+          };
+        })
+      );
+    });
+
+    const unsubShare = rasidBridge.addListener('shareUrlReceived', async ({ url }) => {
+      const analysis = await rasidBridge.analyzeUrl(url);
+      setActiveAnalysis(analysis);
+    });
+
+    return () => {
+      mounted = false;
+      unsubProgress();
+      unsubShare();
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, [settings.ytDlpVersion, showToast]);
+
+  // Keep storage stats accurate whenever downloads change count/completed status
+  const completedCount = useMemo(
+    () => downloads.filter((d) => d.status === 'completed').length,
+    [downloads]
+  );
+  useEffect(() => {
+    refreshStorageStats();
+  }, [completedCount, refreshStorageStats]);
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => ({
+      ...prev,
+      ...patch,
+      cookiesConfigured: patch.cookiesConfigured
+        ? { ...prev.cookiesConfigured, ...patch.cookiesConfigured }
+        : prev.cookiesConfigured,
+    }));
+  }, []);
+
+  const cycleTheme = useCallback(() => {
+    setSettings((prev) => {
+      const order: ThemeMode[] = ['oled', 'dark', 'light'];
+      const next = order[(order.indexOf(prev.theme) + 1) % order.length];
+      return { ...prev, theme: next };
+    });
+  }, []);
+
+  const exitMultiSelect = useCallback(() => {
+    setSelectedIds(new Set());
+  }, []);
+
+  const enterMultiSelect = useCallback((initialId: string) => {
+    rasidBridge.triggerHaptic(18);
+    setSelectedIds(new Set([initialId]));
+  }, []);
+
+  const toggleSelection = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }, []);
+
+  const setActiveTab = useCallback((tab: RootTab) => {
+    setSelectedIds(new Set());
+    if (tab !== 'settings') {
+      setSettingsSubPage(null);
+    }
+    setActiveTabState(tab);
+  }, []);
+
+  const openSettingsSubPage = useCallback((page: Exclude<SettingsSubPage, null>) => {
+    setSettingsSubPage(page);
+  }, []);
+
+  const closeSettingsSubPage = useCallback(() => {
+    setSettingsSubPage(null);
+  }, []);
+
+  const closeShareSheet = useCallback(() => {
+    setActiveAnalysis(null);
+  }, []);
+
+  const closeDialog = useCallback(() => {
+    setActiveDialog(null);
+  }, []);
+
+  const openDialog = useCallback((dialog: ActiveDialog) => {
+    setActiveDialog(dialog);
+  }, []);
+
+  const analyzeAndOpenSheet = useCallback(
+    async (rawUrl: string): Promise<boolean> => {
+      const sanitized = sanitizeLink(rawUrl);
+      if (!sanitized.isValid) {
+        showToast(tRef.current.home.invalidUrl, 'danger');
+        return false;
+      }
+
+      setLastSanitizeInfo({
+        cleanUrl: sanitized.cleanUrl,
+        removedCount: sanitized.removedTrackers.length,
+        trackers: sanitized.removedTrackers,
+      });
+
+      setIsAnalyzing(true);
+      try {
+        const analysis = await rasidBridge.analyzeUrl(sanitized.originalUrl, downloads);
+        setActiveAnalysis(analysis);
+        return true;
+      } finally {
+        setIsAnalyzing(false);
+      }
+    },
+    [downloads, showToast]
+  );
+
+  const openDemoSheet = useCallback(
+    (key: keyof typeof DEMO_URLS) => {
+      const base = buildDemoAnalysis(key);
+      const existing = settings.duplicateGuard
+        ? downloads.find((d) => d.videoId === base.videoId && d.status === 'completed')
+        : undefined;
+      setLastSanitizeInfo({
+        cleanUrl: base.cleanUrl,
+        removedCount: base.removedTrackers.length,
+        trackers: base.removedTrackers,
+      });
+      setActiveAnalysis({
+        ...base,
+        duplicateOfId: existing?.id ?? null,
+        duplicatePath: existing?.filePath ?? null,
+      });
+    },
+    [downloads, settings.duplicateGuard]
+  );
+
+  const startDownload = useCallback(
+    async (request: DownloadRequest) => {
+      const created = await rasidBridge.startDownload(request);
+      setDownloads((prev) => [created, ...prev]);
+      setActiveAnalysis(null);
+      setActiveTabState('downloads');
+      showToast(tRef.current.toasts.downloadStarted, 'accent');
+    },
+    [showToast]
+  );
+
+  const pauseDownload = useCallback(async (id: string) => {
+    await rasidBridge.pauseDownload(id);
+    setDownloads((prev) =>
+      prev.map((d) =>
+        d.id === id && d.status !== 'muxing' && d.status !== 'completed'
+          ? { ...d, status: 'paused', speedBps: 0, etaSec: 0 }
+          : d
+      )
+    );
+  }, []);
+
+  const resumeDownload = useCallback(async (id: string) => {
+    await rasidBridge.resumeDownload(id);
+    setDownloads((prev) =>
+      prev.map((d) =>
+        d.id === id && (d.status === 'paused' || d.status === 'failed')
+          ? { ...d, status: 'queued', errorMessage: undefined }
+          : d
+      )
+    );
+  }, []);
+
+  const cancelDownload = useCallback(async (id: string) => {
+    await rasidBridge.cancelDownload(id);
+    setDownloads((prev) => prev.filter((d) => d.id !== id));
+    setSelectedIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+
+  const batchPause = useCallback(async (ids: string[]) => {
+    for (const id of ids) {
+      await rasidBridge.pauseDownload(id);
+    }
+    const set = new Set(ids);
+    setDownloads((prev) =>
+      prev.map((d) =>
+        set.has(d.id) && (d.status === 'downloading' || d.status === 'queued')
+          ? { ...d, status: 'paused', speedBps: 0, etaSec: 0 }
+          : d
+      )
+    );
+  }, []);
+
+  const batchResume = useCallback(async (ids: string[]) => {
+    for (const id of ids) {
+      await rasidBridge.resumeDownload(id);
+    }
+    const set = new Set(ids);
+    setDownloads((prev) =>
+      prev.map((d) =>
+        set.has(d.id) && (d.status === 'paused' || d.status === 'failed')
+          ? { ...d, status: 'queued', errorMessage: undefined }
+          : d
+      )
+    );
+  }, []);
+
+  const deleteItems = useCallback(
+    async (ids: string[], permanent: boolean) => {
+      const res = await rasidBridge.deleteFiles(ids, permanent);
+      setDownloads(res.downloads);
+      setTrash(res.trash);
+      setSelectedIds(new Set());
+      setActiveDialog(null);
+      showToast(
+        permanent
+          ? tRef.current.toasts.deletedForever(ids.length)
+          : tRef.current.toasts.movedToTrash(ids.length),
+        permanent ? 'danger' : 'neutral'
+      );
+      refreshStorageStats();
+    },
+    [refreshStorageStats, showToast]
+  );
+
+  const restoreItems = useCallback(
+    async (ids: string[]) => {
+      const res = await rasidBridge.restoreFiles(ids);
+      setDownloads(res.downloads);
+      setTrash(res.trash);
+      showToast(tRef.current.toasts.restored(ids.length), 'success');
+      refreshStorageStats();
+    },
+    [refreshStorageStats, showToast]
+  );
+
+  const emptyTrash = useCallback(async () => {
+    const res = await rasidBridge.emptyTrash();
+    setDownloads(res.downloads);
+    setTrash(res.trash);
+    showToast(tRef.current.settings.trash.confirmEmpty, 'neutral');
+  }, [showToast]);
+
+  const cleanTempParts = useCallback(async () => {
+    const res = await rasidBridge.cleanTempParts();
+    await refreshStorageStats();
+    showToast(tRef.current.toasts.cleanedParts(res.removedCount), 'success');
+  }, [refreshStorageStats, showToast]);
+
+  const updateYtDlpEngine = useCallback(async () => {
+    const res = await rasidBridge.updateYtDlpEngine(settings.ytDlpVersion);
+    updateSettings({ ytDlpVersion: res.version, lastEngineCheckAt: Date.now() });
+    await refreshStorageStats();
+    showToast(tRef.current.toasts.engineUpdated(res.version), 'success');
+  }, [refreshStorageStats, settings.ytDlpVersion, showToast, updateSettings]);
+
+  const openInMada = useCallback(
+    async (filePath: string) => {
+      await rasidBridge.openInMada(filePath);
+      showToast(tRef.current.toasts.openedInMada, 'accent');
+    },
+    [showToast]
+  );
+
+  const connectCookies = useCallback(
+    async (platform: 'instagram' | 'facebook') => {
+      const res = await rasidBridge.openCookiesLogin(platform);
+      if (res.connected) {
+        updateSettings({
+          cookiesConfigured: {
+            ...settings.cookiesConfigured,
+            [platform]: true,
+          },
+        });
+        setActiveDialog(null);
+        showToast(
+          tRef.current.toasts.cookiesConnected(platform === 'instagram' ? 'Instagram' : 'Facebook'),
+          'success'
+        );
+      }
+    },
+    [settings.cookiesConfigured, showToast, updateSettings]
+  );
+
+  const exportSettingsJson = useCallback(() => {
+    const payload = {
+      app: 'RASID',
+      ecosystem: 'MIRVA',
+      version: '1.0.0',
+      exportedAt: new Date().toISOString(),
+      settings,
+    };
+    const jsonText = JSON.stringify(payload, null, 2);
+    void rasidBridge.exportJsonBackup('rasid-settings-v1.json', jsonText).then((ok) => {
+      if (ok) {
+        showToast(tRef.current.toasts.exportedJson, 'success');
+      }
+    });
+  }, [settings, showToast]);
+
+  const importSettingsJson = useCallback(
+    (jsonText: string): boolean => {
+      try {
+        const parsed = JSON.parse(jsonText) as { settings?: Partial<AppSettings> } & Partial<AppSettings>;
+        const incoming = parsed.settings ?? parsed;
+        if (typeof incoming !== 'object' || incoming === null) {
+          throw new Error('Invalid');
+        }
+        updateSettings({
+          ...(incoming.theme ? { theme: incoming.theme } : {}),
+          ...(incoming.language ? { language: incoming.language } : {}),
+          ...(incoming.defaultResolution ? { defaultResolution: incoming.defaultResolution } : {}),
+          ...(typeof incoming.oneTapPreset === 'boolean' ? { oneTapPreset: incoming.oneTapPreset } : {}),
+          ...(typeof incoming.editorSafeDefault === 'boolean'
+            ? { editorSafeDefault: incoming.editorSafeDefault }
+            : {}),
+          ...(incoming.defaultSubtitleLang ? { defaultSubtitleLang: incoming.defaultSubtitleLang } : {}),
+          ...(typeof incoming.autoDownloadCaptions === 'boolean'
+            ? { autoDownloadCaptions: incoming.autoDownloadCaptions }
+            : {}),
+          ...(typeof incoming.duplicateGuard === 'boolean'
+            ? { duplicateGuard: incoming.duplicateGuard }
+            : {}),
+          ...(typeof incoming.dualWriteLyricsDefault === 'boolean'
+            ? { dualWriteLyricsDefault: incoming.dualWriteLyricsDefault }
+            : {}),
+          ...(typeof incoming.downloadPath === 'string' && incoming.downloadPath.trim()
+            ? { downloadPath: incoming.downloadPath.trim() }
+            : {}),
+          ...(typeof incoming.autoSubfolders === 'boolean'
+            ? { autoSubfolders: incoming.autoSubfolders }
+            : {}),
+          ...(typeof incoming.sequentialCarouselNaming === 'boolean'
+            ? { sequentialCarouselNaming: incoming.sequentialCarouselNaming }
+            : {}),
+        });
+        showToast(tRef.current.toasts.importedJson, 'success');
+        return true;
+      } catch {
+        showToast(tRef.current.toasts.importError, 'danger');
+        return false;
+      }
+    },
+    [showToast, updateSettings]
+  );
+
+  // Back guard priority: Dialog/ShareSheet -> Multi-Select -> Settings Sub-Page -> Non-root Tab -> Exit hint
+  const triggerBack = useBackGuard({
+    hasDialogOpen: activeDialog !== null || activeAnalysis !== null,
+    closeTopDialog: () => {
+      if (activeDialog !== null) {
+        setActiveDialog(null);
+      } else if (activeAnalysis !== null) {
+        setActiveAnalysis(null);
+      }
+    },
+    hasMultiSelect: selectedIds.size > 0,
+    exitMultiSelect,
+    hasSettingsSubPage: activeTab === 'settings' && settingsSubPage !== null,
+    popSettingsSubPage: closeSettingsSubPage,
+    isOnNonRootTab: activeTab !== 'home',
+    goToHomeTab: () => setActiveTabState('home'),
+    onExitHint: () => showToast(tRef.current.toasts.exitHint, 'neutral'),
+  });
+
+  const value = useMemo<RasidContextValue>(
+    () => ({
+      settings,
+      t,
+      isRTL,
+      isNative,
+      isStandalone,
+      updateSettings,
+      cycleTheme,
+      activeTab,
+      setActiveTab,
+      settingsSubPage,
+      openSettingsSubPage,
+      closeSettingsSubPage,
+      downloads,
+      trash,
+      storageStats,
+      refreshStorageStats,
+      activeAnalysis,
+      isAnalyzing,
+      lastSanitizeInfo,
+      analyzeAndOpenSheet,
+      openDemoSheet,
+      closeShareSheet,
+      startDownload,
+      pauseDownload,
+      resumeDownload,
+      cancelDownload,
+      batchPause,
+      batchResume,
+      deleteItems,
+      restoreItems,
+      emptyTrash,
+      cleanTempParts,
+      updateYtDlpEngine,
+      openInMada,
+      connectCookies,
+      selectedIds,
+      isMultiSelect: selectedIds.size > 0,
+      toggleSelection,
+      enterMultiSelect,
+      exitMultiSelect,
+      activeDialog,
+      openDialog,
+      closeDialog,
+      toast,
+      showToast,
+      triggerBack,
+      exportSettingsJson,
+      importSettingsJson,
+    }),
+    [
+      activeAnalysis,
+      activeDialog,
+      activeTab,
+      analyzeAndOpenSheet,
+      batchPause,
+      batchResume,
+      cancelDownload,
+      cleanTempParts,
+      closeDialog,
+      closeSettingsSubPage,
+      closeShareSheet,
+      connectCookies,
+      cycleTheme,
+      deleteItems,
+      downloads,
+      emptyTrash,
+      enterMultiSelect,
+      exitMultiSelect,
+      exportSettingsJson,
+      importSettingsJson,
+      isAnalyzing,
+      isNative,
+      isRTL,
+      isStandalone,
+      lastSanitizeInfo,
+      openDemoSheet,
+      openDialog,
+      openInMada,
+      openSettingsSubPage,
+      pauseDownload,
+      refreshStorageStats,
+      restoreItems,
+      resumeDownload,
+      selectedIds,
+      setActiveTab,
+      settings,
+      settingsSubPage,
+      showToast,
+      startDownload,
+      storageStats,
+      t,
+      toast,
+      toggleSelection,
+      trash,
+      triggerBack,
+      updateSettings,
+      updateYtDlpEngine,
+    ]
+  );
+
+  return <RasidContext.Provider value={value}>{children}</RasidContext.Provider>;
+};
+
+export function useRasidStore(): RasidContextValue {
+  const ctx = useContext(RasidContext);
+  if (!ctx) throw new Error('useRasidStore must be used inside RasidProvider');
+  return ctx;
+}

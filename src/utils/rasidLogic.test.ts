@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { sanitizeLink } from './linkSanitizer';
+import { parseCaptions, deduplicateRollingCues, convertToCleanLrc, convertToCleanSrt } from './lyricsCleaner';
+import { computeSelectionActions, buildTargetPath, formatBytes, formatDuration } from './selectionLogic';
+
+test('linkSanitizer removes YouTube and Instagram tracking params while preserving video id', () => {
+  const yt = sanitizeLink('https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abc123&utm_source=share&feature=youtu.be');
+  assert.equal(yt.isValid, true);
+  assert.equal(yt.platform, 'youtube');
+  assert.equal(yt.videoId, 'yt_dQw4w9WgXcQ');
+  assert.equal(yt.cleanUrl, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+  assert.deepEqual(yt.removedTrackers.sort(), ['feature', 'si', 'utm_source']);
+
+  const ig = sanitizeLink('https://www.instagram.com/reel/C9xYz12345/?igsh=MzRlODBiNWFlZA==&fbclid=IwAR0123');
+  assert.equal(ig.isValid, true);
+  assert.equal(ig.platform, 'instagram');
+  assert.equal(ig.videoId, 'ig_C9xYz12345');
+  assert.equal(ig.cleanUrl, 'https://www.instagram.com/reel/C9xYz12345/');
+  assert.deepEqual(ig.removedTrackers.sort(), ['fbclid', 'igsh']);
+});
+
+test('linkSanitizer extracts URL from share snippet text and rejects invalid input', () => {
+  const snippet = sanitizeLink('Check this reel https://youtu.be/AbCdEfGh123?si=9988&utm_medium=social');
+  assert.equal(snippet.isValid, true);
+  assert.equal(snippet.cleanUrl, 'https://youtu.be/AbCdEfGh123');
+  assert.equal(snippet.videoId, 'yt_AbCdEfGh123');
+
+  const invalid = sanitizeLink('not a url at all');
+  assert.equal(invalid.isValid, false);
+});
+
+test('lyricsCleaner deduplicates rolling YouTube auto-captions and formats clean LRC/SRT', () => {
+  const rawVtt = `WEBVTT
+Kind: captions
+Language: en
+
+00:00:01.000 --> 00:00:02.500
+<c>Walking through the</c>
+
+00:00:02.500 --> 00:00:04.200
+Walking through the golden desert sky
+
+00:00:04.200 --> 00:00:06.000
+golden desert sky before the dawn
+`;
+
+  const parsed = parseCaptions(rawVtt);
+  assert.equal(parsed.length, 3);
+
+  const deduped = deduplicateRollingCues(parsed);
+  assert.equal(deduped.length, 3);
+  assert.equal(deduped[0].text, 'Walking through the');
+  assert.equal(deduped[1].text, 'golden desert sky');
+  assert.equal(deduped[2].text, 'before the dawn');
+
+  const lrc = convertToCleanLrc(rawVtt, { title: 'Golden Horizon', artist: 'MIRVA Session' });
+  assert.ok(lrc.includes('[ti:Golden Horizon]'));
+  assert.ok(lrc.includes('[00:01.00] Walking through the'));
+  assert.ok(lrc.includes('[00:02.50] golden desert sky'));
+  assert.ok(lrc.includes('[00:04.20] before the dawn'));
+
+  const srt = convertToCleanSrt(rawVtt);
+  assert.ok(srt.includes('00:00:01,000 --> 00:00:02,500'));
+  assert.ok(srt.includes('before the dawn'));
+});
+
+test('selectionLogic gates pause and resume accurately for active, muxing, paused, failed, completed items', () => {
+  const items = [
+    { id: '1', status: 'downloading' as const },
+    { id: '2', status: 'muxing' as const },
+    { id: '3', status: 'paused' as const },
+    { id: '4', status: 'failed' as const },
+    { id: '5', status: 'completed' as const },
+  ];
+
+  // Only muxing selected: cannot pause, cannot resume, can delete
+  const onlyMuxing = computeSelectionActions(items, new Set(['2']));
+  assert.equal(onlyMuxing.canDelete, true);
+  assert.equal(onlyMuxing.canPause, false);
+  assert.equal(onlyMuxing.canResume, false);
+
+  // Downloading + paused: both enabled
+  const mixed = computeSelectionActions(items, new Set(['1', '3']));
+  assert.equal(mixed.count, 2);
+  assert.equal(mixed.canPause, true);
+  assert.equal(mixed.canResume, true);
+
+  // Only completed: only delete
+  const doneOnly = computeSelectionActions(items, new Set(['5']));
+  assert.equal(doneOnly.canDelete, true);
+  assert.equal(doneOnly.canPause, false);
+  assert.equal(doneOnly.canResume, false);
+
+  // Failed enables resume
+  const failedOnly = computeSelectionActions(items, new Set(['4']));
+  assert.equal(failedOnly.canResume, true);
+  assert.equal(failedOnly.canPause, false);
+
+  // Empty selection
+  const empty = computeSelectionActions(items, new Set());
+  assert.equal(empty.count, 0);
+  assert.equal(empty.canDelete, false);
+  assert.equal(empty.canPause, false);
+  assert.equal(empty.canResume, false);
+});
+
+test('selectionLogic helpers build paths and format sizes and durations', () => {
+  assert.equal(
+    buildTargetPath('/storage/emulated/0/Download/RASID', 'audio', true),
+    '/storage/emulated/0/Download/RASID/Audio'
+  );
+  assert.equal(
+    buildTargetPath('/storage/emulated/0/Download/RASID/', 'carousel', true),
+    '/storage/emulated/0/Download/RASID/Carousel'
+  );
+  assert.equal(
+    buildTargetPath('/storage/emulated/0/Download/RASID', 'video', false),
+    '/storage/emulated/0/Download/RASID'
+  );
+  assert.equal(formatBytes(1024 * 1024 * 42.5), '42.5 MB');
+  assert.equal(formatDuration(185), '03:05');
+  assert.equal(formatDuration(3725), '1:02:05');
+});

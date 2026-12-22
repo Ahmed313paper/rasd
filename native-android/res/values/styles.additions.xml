@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  RASID (راصد) — Merge into android/app/src/main/res/values/styles.xml
+  Eliminates white flash on cold start and provides a clean translucent overlay
+  theme for ShareReceiverActivity.
+-->
+<resources>
+    <!-- Default OLED/Dark startup background (no white flash before React splash) -->
+    <style name="Theme.Rasid.LaunchDark" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <!-- Translucent floating overlay for ShareReceiverActivity (?mode=share) -->
+    <style name="Theme.Rasid.ShareTranslucent" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

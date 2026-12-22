@@ -1,0 +1,6 @@
+{
+  "name": "راصد — RASID",
+  "description": "Local-first, ad-free media downloader in the MIRVA (ميرفا) ecosystem with smart link sanitizing, YouTube/Instagram/Carousel support, and Dual-Write MADA lyrics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

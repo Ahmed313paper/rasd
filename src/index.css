@@ -1,0 +1,263 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ============================================
+   RASID Design System — 3 Theme Modes
+   Signature Sand/Gold: #E5BC8A
+   ============================================ */
+
+:root,
+html[data-theme="oled"] {
+  --bg: #000000;
+  --bg-elevated: #0b0a08;
+  --card: #0e0d0b;
+  --card-hover: #171411;
+  --card-active: #1f1b16;
+  --surface-glass: rgba(14, 13, 11, 0.88);
+  --border: rgba(229, 188, 138, 0.12);
+  --border-strong: rgba(229, 188, 138, 0.24);
+  --text: #faf6f0;
+  --text-secondary: rgba(250, 246, 240, 0.72);
+  --text-muted: rgba(250, 246, 240, 0.50);
+  --accent: #e5bc8a;
+  --accent-hover: #c8955b;
+  --accent-highlight: #f0cfa3;
+  --accent-soft: rgba(229, 188, 138, 0.14);
+  --accent-ink: #1a140f;
+  --grid-line: rgba(229, 188, 138, 0.045);
+  --danger: #e26d5a;
+  --danger-soft: rgba(226, 109, 90, 0.14);
+  --success: #79b88c;
+  --success-soft: rgba(121, 184, 140, 0.14);
+  --warning: #e5bc8a;
+  --warning-soft: rgba(229, 188, 138, 0.14);
+  --scrim: rgba(0, 0, 0, 0.72);
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03);
+  --chrome-height-top: calc(3.5rem + env(safe-area-inset-top, 0px));
+  --chrome-height-bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px));
+  color-scheme: dark;
+}
+
+html[data-theme="dark"] {
+  --bg: #141210;
+  --bg-elevated: #1a1714;
+  --card: #1e1b17;
+  --card-hover: #26221d;
+  --card-active: #2e2922;
+  --surface-glass: rgba(26, 23, 20, 0.90);
+  --border: rgba(229, 188, 138, 0.14);
+  --border-strong: rgba(229, 188, 138, 0.28);
+  --text: #faf6f0;
+  --text-secondary: rgba(250, 246, 240, 0.74);
+  --text-muted: rgba(250, 246, 240, 0.52);
+  --accent: #e5bc8a;
+  --accent-hover: #c8955b;
+  --accent-highlight: #f0cfa3;
+  --accent-soft: rgba(229, 188, 138, 0.16);
+  --accent-ink: #1a140f;
+  --grid-line: rgba(229, 188, 138, 0.045);
+  --danger: #e57a68;
+  --danger-soft: rgba(229, 122, 104, 0.16);
+  --success: #82c495;
+  --success-soft: rgba(130, 196, 149, 0.15);
+  --warning: #e5bc8a;
+  --warning-soft: rgba(229, 188, 138, 0.16);
+  --scrim: rgba(10, 8, 6, 0.65);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.22);
+  color-scheme: dark;
+}
+
+html[data-theme="light"] {
+  --bg: #faf6f0;
+  --bg-elevated: #f3ede4;
+  --card: #ffffff;
+  --card-hover: #f7f2ea;
+  --card-active: #efe7dc;
+  --surface-glass: rgba(250, 246, 240, 0.90);
+  --border: rgba(26, 20, 15, 0.08);
+  --border-strong: rgba(26, 20, 15, 0.16);
+  --text: #1a140f;
+  --text-secondary: rgba(26, 20, 15, 0.72);
+  --text-muted: rgba(26, 20, 15, 0.50);
+  --accent: #b88246;
+  --accent-hover: #9f6d37;
+  --accent-highlight: #d4a166;
+  --accent-soft: rgba(184, 130, 70, 0.12);
+  --accent-ink: #1a140f;
+  --grid-line: rgba(26, 20, 15, 0.04);
+  --danger: #b83b2a;
+  --danger-soft: rgba(184, 59, 42, 0.10);
+  --success: #2a7846;
+  --success-soft: rgba(42, 120, 70, 0.10);
+  --warning: #9a692f;
+  --warning-soft: rgba(184, 130, 70, 0.14);
+  --scrim: rgba(26, 20, 15, 0.42);
+  --shadow-card: 0 1px 3px rgba(26, 20, 15, 0.05), 0 6px 20px rgba(26, 20, 15, 0.03);
+  color-scheme: light;
+}
+
+/* ============================================
+   Base Shell Discipline
+   ============================================ */
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg);
+  color: var(--text);
+  overscroll-behavior: contain;
+  -webkit-tap-highlight-color: transparent;
+  font-family: 'IBM Plex Sans Arabic', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html[dir="ltr"] body {
+  font-family: 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, -apple-system, sans-serif;
+}
+
+body {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+input,
+textarea,
+[contenteditable="true"],
+.selectable-text {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.font-mono-tech {
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hide scrollbars cleanly while keeping smooth scrolling */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Subtle architectural grid motif (~4% opacity) */
+.rasid-grid-bg {
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* Deeper Bronze-Sand gradient for Settings Hero Card */
+.rasid-hero-gradient {
+  background: linear-gradient(135deg, #c68f50 0%, #9c6b35 100%);
+}
+
+/* Concentric Radar Rings (GPU transform + opacity only) */
+@keyframes rasid-radar-pulse {
+  0% {
+    transform: scale(0.76);
+    opacity: 0.72;
+  }
+  70% {
+    opacity: 0.18;
+  }
+  100% {
+    transform: scale(1.62);
+    opacity: 0;
+  }
+}
+
+.radar-ring {
+  animation: rasid-radar-pulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.radar-ring-delayed-1 {
+  animation-delay: 0.55s;
+}
+
+.radar-ring-delayed-2 {
+  animation-delay: 1.1s;
+}
+
+/* Pixel Dissolve micro-animation on download completion */
+@keyframes rasid-pixel-drift {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+  55% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(var(--px-dx, -10px), var(--px-dy, -12px), 0) scale(0.25);
+    opacity: 0;
+  }
+}
+
+.pixel-dissolve-dot {
+  animation: rasid-pixel-drift 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+/* Subtle shimmer for muxing/active state (transform only) */
+@keyframes rasid-mux-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.mux-bar-slide {
+  animation: rasid-mux-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+/* Safe-area spacing helpers */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pb-nav-safe {
+  padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+}
+.pt-topbar-safe {
+  padding-top: calc(4rem + env(safe-area-inset-top, 0px));
+}
+
+/* Accessible focus ring */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .radar-ring,
+  .pixel-dissolve-dot,
+  .mux-bar-slide {
+    animation: none !important;
+  }
+}
