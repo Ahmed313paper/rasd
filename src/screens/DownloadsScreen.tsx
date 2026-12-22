@@ -16,6 +16,7 @@ export const DownloadsScreen: React.FC = () => {
     resumeDownload,
     cancelDownload,
     openInMada,
+    openCompletedMedia,
   } = useRasidStore();
 
   const [filter, setFilter] = useState<DownloadFilter>('all');
@@ -142,6 +143,7 @@ export const DownloadsScreen: React.FC = () => {
                 onResume={resumeDownload}
                 onCancel={cancelDownload}
                 onOpenMada={openInMada}
+                onOpenItem={openCompletedMedia}
               />
             ))}
           </div>
@@ -180,6 +182,7 @@ export const DownloadsScreen: React.FC = () => {
                 onResume={resumeDownload}
                 onCancel={cancelDownload}
                 onOpenMada={openInMada}
+                onOpenItem={openCompletedMedia}
               />
             ))}
           </div>

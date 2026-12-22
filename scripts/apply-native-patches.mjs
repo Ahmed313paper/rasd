@@ -285,10 +285,10 @@ function patchAndroidManifest() {
     xml = xml.replace('<application', `${permBlock}\n\n    <application`);
   }
 
-  // 2. <queries> for MADA and video/audio players (Android 11+)
+  // 2. <queries> for MADA (com.mirva.mada) and video/audio/image players (Android 11+)
   if (!xml.includes('<queries>') && xml.includes('<application')) {
     const queriesBlock = `    <queries>
-        <package android:name="app.mirva.mada" />
+        <package android:name="com.mirva.mada" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="video/*" />
@@ -297,8 +297,14 @@ function patchAndroidManifest() {
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="audio/*" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="image/*" />
+        </intent>
     </queries>`;
     xml = xml.replace('<application', `${queriesBlock}\n\n    <application`);
+  } else if (xml.includes('app.mirva.mada') && !xml.includes('com.mirva.mada')) {
+    xml = xml.replace(/app\.mirva\.mada/g, 'com.mirva.mada');
   }
 
   // 3. <application> attributes: hardwareAccelerated & extractNativeLibs
@@ -357,8 +363,10 @@ function patchAndroidManifest() {
             android:grantUriPermissions="true">
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
+                android:resource="@xml/rasid_file_paths" />
         </provider>`);
+  } else if (xml.includes('@xml/file_paths')) {
+    xml = xml.replace(/@xml\/file_paths/g, '@xml/rasid_file_paths');
   }
 
   if (appAdditions.length > 0 && xml.includes('</application>')) {
@@ -452,10 +460,14 @@ function patchAppBuildGradle() {
     }
 
     signingConfigs {
-        rasid {
+        rasidPersistent {
             def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
-            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
-                storeFile file(ksPath)
+            if (ksPath != null && !ksPath.isEmpty()) {
+                def ksFile = file(ksPath)
+                if (!ksFile.exists()) {
+                    throw new GradleException("ANDROID_KEYSTORE_PATH is set but keystore file does not exist: " + ksPath)
+                }
+                storeFile ksFile
                 storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 keyAlias System.getenv("ANDROID_KEY_ALIAS")
                 keyPassword System.getenv("ANDROID_KEY_PASSWORD")
@@ -467,23 +479,23 @@ function patchAppBuildGradle() {
     content = content.replace(/(buildTypes\s*\{)/, `${signingAndPackagingBlock}\n\n    $1`);
   }
 
-  // Wire signingConfigs.rasid to BOTH debug and release buildTypes when keystore env is set
+  // Wire signingConfigs.rasidPersistent to BOTH debug and release buildTypes when keystore env is set
   // Also keep minifyEnabled false so R8 does not strip Capacitor @PluginMethod or youtubedl-android JNI classes
   content = content.replace(/minifyEnabled\s+true/, 'minifyEnabled false');
   if (!content.includes('RASID_BUILDTYPES_SIGNING')) {
     content = content.replace(
       /(buildTypes\s*\{[\s\S]*?release\s*\{)/,
-      `$1\n            // RASID_BUILDTYPES_SIGNING\n            if (System.getenv("ANDROID_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.rasid\n            }`
+      `$1\n            // RASID_BUILDTYPES_SIGNING\n            if (System.getenv("ANDROID_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.rasidPersistent\n            }`
     );
     if (/buildTypes\s*\{[\s\S]*?debug\s*\{/.test(content)) {
       content = content.replace(
         /(buildTypes\s*\{[\s\S]*?debug\s*\{)/,
-        `$1\n            if (System.getenv("ANDROID_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.rasid\n            }`
+        `$1\n            if (System.getenv("ANDROID_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.rasidPersistent\n            }`
       );
     } else {
       content = content.replace(
         /(buildTypes\s*\{)/,
-        `$1\n        debug {\n            if (System.getenv("ANDROID_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.rasid\n            }\n        }`
+        `$1\n        debug {\n            if (System.getenv("ANDROID_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.rasidPersistent\n            }\n        }`
       );
     }
   }
@@ -542,6 +554,7 @@ copyResourceFile('drawable/splash.xml', 'drawable/splash.xml');
 copyResourceFile('mipmap-anydpi-v26/ic_launcher.xml', 'mipmap-anydpi-v26/ic_launcher.xml');
 copyResourceFile('mipmap-anydpi-v26/ic_launcher_round.xml', 'mipmap-anydpi-v26/ic_launcher_round.xml');
 copyResourceFile('xml/file_paths.xml', 'xml/file_paths.xml');
+copyResourceFile('xml/rasid_file_paths.xml', 'xml/rasid_file_paths.xml');
 patchStylesXml();
 console.log(`[rasid-patch] Synced RASID adaptive icons, legacy mipmap PNGs, dark splash, and file_paths.xml (removed ${removedDefaults} default Capacitor asset(s)).`);
 

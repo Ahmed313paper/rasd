@@ -29,6 +29,7 @@ import type {
   TrashItem,
 } from '../types/rasid';
 import { sanitizeLink } from '../utils/linkSanitizer';
+import { resolvePlayerAction, validateLocalMediaPath } from '../utils/selectionLogic';
 import { computeVersionCode } from '../utils/versionCompare';
 
 const SETTINGS_STORAGE_KEY = 'rasid.v1.settings';
@@ -83,6 +84,11 @@ interface RasidContextValue {
   cleanTempParts: () => Promise<void>;
   updateYtDlpEngine: () => Promise<void>;
   openInMada: (filePath: string) => Promise<void>;
+  openCompletedMedia: (item: DownloadItem) => Promise<void>;
+  playerPromptItem: DownloadItem | null;
+  madaInstalled: boolean;
+  confirmPlayerChoice: (target: 'mada' | 'system', rememberAlways: boolean) => Promise<void>;
+  closePlayerPrompt: () => void;
   connectCookies: (platform: CookiePlatform) => Promise<boolean>;
   clearCookies: (platform: CookiePlatform) => Promise<void>;
   selectedIds: Set<string>;
@@ -180,6 +186,8 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [activeDialog, setActiveDialog] = useState<ActiveDialog>(null);
+  const [playerPromptItem, setPlayerPromptItem] = useState<DownloadItem | null>(null);
+  const [madaInstalled, setMadaInstalled] = useState<boolean>(true);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -712,30 +720,107 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [isNative]);
 
-  const openInMada = useCallback(
-    async (filePath: string) => {
+  const launchLocalPlayer = useCallback(
+    async (item: Pick<DownloadItem, 'filePath' | 'title' | 'channel' | 'durationSec' | 'id'>, target: 'mada' | 'system') => {
+      const check = validateLocalMediaPath(item.filePath);
+      if (!check.ok) {
+        showToast(
+          settings.language === 'ar'
+            ? 'الملف غير موجود في التخزين'
+            : 'File not found in storage',
+          'danger'
+        );
+        return;
+      }
       try {
-        const opened = await rasidBridge.openInMada(filePath);
-        if (opened) {
-          showToast(tRef.current.toasts.openedInMada, 'accent');
+        const res = await rasidBridge.openLocalMedia({
+          filePath: item.filePath,
+          target,
+          title: item.title,
+          channel: item.channel,
+          durationSec: item.durationSec,
+          taskId: item.id,
+        });
+        if (res.opened) {
+          if (res.usedMada) {
+            showToast(tRef.current.toasts.openedInMada, 'accent');
+          }
         } else {
           showToast(
-            settings.language === 'ar'
-              ? 'تعذّر فتح الملف — تأكد من وجوده على الجهاز'
-              : 'Could not open file — verify it exists on device',
+            res.error ||
+              (settings.language === 'ar'
+                ? 'الملف غير موجود في التخزين'
+                : 'File not found in storage'),
             'danger'
           );
         }
       } catch {
         showToast(
           settings.language === 'ar'
-            ? 'الملف غير موجود على الجهاز بعد'
-            : 'File not found on device yet',
+            ? 'الملف غير موجود في التخزين'
+            : 'File not found in storage',
           'danger'
         );
       }
     },
     [settings.language, showToast]
+  );
+
+  const openCompletedMedia = useCallback(
+    async (item: DownloadItem) => {
+      const check = validateLocalMediaPath(item.filePath);
+      if (!check.ok) {
+        showToast(
+          settings.language === 'ar'
+            ? 'الملف غير موجود في التخزين'
+            : 'File not found in storage',
+          'danger'
+        );
+        return;
+      }
+      const installed = await rasidBridge.isMadaInstalled();
+      setMadaInstalled(installed);
+      const decision = resolvePlayerAction(settings.defaultPlayer ?? 'ask', installed);
+      if (decision.action === 'prompt') {
+        setPlayerPromptItem(item);
+        return;
+      }
+      await launchLocalPlayer(item, decision.target ?? 'system');
+    },
+    [launchLocalPlayer, settings.defaultPlayer, settings.language, showToast]
+  );
+
+  const confirmPlayerChoice = useCallback(
+    async (target: 'mada' | 'system', rememberAlways: boolean) => {
+      const item = playerPromptItem;
+      setPlayerPromptItem(null);
+      if (rememberAlways) {
+        updateSettings({ defaultPlayer: target });
+      }
+      if (item) {
+        await launchLocalPlayer(item, target);
+      }
+    },
+    [launchLocalPlayer, playerPromptItem, updateSettings]
+  );
+
+  const closePlayerPrompt = useCallback(() => {
+    setPlayerPromptItem(null);
+  }, []);
+
+  const openInMada = useCallback(
+    async (filePath: string) => {
+      const existing = downloads.find((d) => d.filePath === filePath);
+      if (existing) {
+        await openCompletedMedia(existing);
+        return;
+      }
+      await launchLocalPlayer(
+        { id: '', filePath, title: '', channel: '', durationSec: 0 },
+        'mada'
+      );
+    },
+    [downloads, launchLocalPlayer, openCompletedMedia]
   );
 
   const connectCookies = useCallback(
@@ -897,6 +982,11 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       cleanTempParts,
       updateYtDlpEngine,
       openInMada,
+      openCompletedMedia,
+      playerPromptItem,
+      madaInstalled,
+      confirmPlayerChoice,
+      closePlayerPrompt,
       connectCookies,
       clearCookies,
       selectedIds,
@@ -936,8 +1026,10 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       cleanTempParts,
       clearCookies,
       closeDialog,
+      closePlayerPrompt,
       closeSettingsSubPage,
       closeShareSheet,
+      confirmPlayerChoice,
       connectCookies,
       cycleTheme,
       deleteItems,
@@ -959,12 +1051,15 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isStandalone,
       isUpdateBannerDismissed,
       lastSanitizeInfo,
+      madaInstalled,
+      openCompletedMedia,
       openDemoSheet,
       openDialog,
       openInMada,
       openSettingsSubPage,
       openUpdateDownload,
       pauseDownload,
+      playerPromptItem,
       refreshDiagnostics,
       refreshStorageStats,
       releaseInfo,

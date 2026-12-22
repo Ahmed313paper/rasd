@@ -31,6 +31,7 @@ interface DownloadCardProps {
   onResume: (id: string) => void;
   onCancel: (id: string) => void;
   onOpenMada: (path: string) => void;
+  onOpenItem?: (item: DownloadItem) => void;
 }
 
 const LONG_PRESS_MS = 420;
@@ -48,6 +49,7 @@ export const DownloadCard = React.memo<DownloadCardProps>(
     onResume,
     onCancel,
     onOpenMada,
+    onOpenItem,
   }) => {
     const timerRef = useRef<number | null>(null);
     const startPtRef = useRef<{ x: number; y: number } | null>(null);
@@ -108,9 +110,15 @@ export const DownloadCard = React.memo<DownloadCardProps>(
         }
         if (isMultiSelect) {
           onToggleSelect(item.id);
+        } else if (item.status === 'completed') {
+          if (onOpenItem) {
+            onOpenItem(item);
+          } else {
+            onOpenMada(item.filePath);
+          }
         }
       },
-      [isMultiSelect, item.id, onToggleSelect]
+      [isMultiSelect, item, onOpenItem, onOpenMada, onToggleSelect]
     );
 
     const isMuxing = item.status === 'muxing';
@@ -197,7 +205,9 @@ export const DownloadCard = React.memo<DownloadCardProps>(
         data-testid={`download-card-${item.id}`}
         data-status={item.status}
         data-selected={isSelected ? 'true' : 'false'}
-        className="relative rounded-2xl p-3.5 transition-colors duration-150 select-none"
+        className={`relative rounded-2xl p-3.5 transition-colors duration-150 select-none ${
+          isCompleted && !isMultiSelect ? 'cursor-pointer active:opacity-90' : ''
+        }`}
         style={{
           backgroundColor: isSelected ? 'var(--accent-soft)' : 'var(--card)',
           border: `1px solid ${isSelected ? 'var(--accent)' : 'var(--border)'}`,

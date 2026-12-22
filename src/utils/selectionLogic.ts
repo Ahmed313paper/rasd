@@ -1,4 +1,4 @@
-import type { DownloadItem, DownloadStatus, MediaKind } from '../types/rasid';
+import type { DefaultPlayerMode, DownloadItem, DownloadStatus, MediaKind } from '../types/rasid';
 
 export interface SelectionActionState {
   count: number;
@@ -180,4 +180,34 @@ export function formatTrashRemaining(expiresAt: number, now = Date.now(), lang: 
   }
   if (hours > 0) return `${hours}h ${minutes}m left`;
   return `${Math.max(1, minutes)}m left`;
+}
+
+/**
+ * Strictly validates that a completed download handoff path is a local file path
+ * and NEVER a remote http:// or https:// URL.
+ */
+export function validateLocalMediaPath(
+  filePath: string | null | undefined
+): { ok: boolean; reason?: 'empty' | 'remote_url' } {
+  const trimmed = (filePath ?? '').trim();
+  if (!trimmed) return { ok: false, reason: 'empty' };
+  if (/^https?:\/\//i.test(trimmed)) return { ok: false, reason: 'remote_url' };
+  return { ok: true };
+}
+
+/**
+ * Resolves whether tapping a completed media card should show the player picker
+ * or launch MADA / system player immediately.
+ */
+export function resolvePlayerAction(
+  defaultPlayer: DefaultPlayerMode,
+  madaInstalled: boolean
+): { action: 'prompt' | 'launch'; target?: 'mada' | 'system' } {
+  if (defaultPlayer === 'mada') {
+    return { action: 'launch', target: madaInstalled ? 'mada' : 'system' };
+  }
+  if (defaultPlayer === 'system') {
+    return { action: 'launch', target: 'system' };
+  }
+  return { action: 'prompt' };
 }

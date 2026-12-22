@@ -124,6 +124,24 @@ export interface TrashItem {
 }
 
 export type DefaultResolution = '4K' | '1440p' | '1080p' | '720p';
+export type DefaultPlayerMode = 'ask' | 'mada' | 'system';
+
+export interface OpenLocalMediaRequest {
+  filePath: string;
+  target: 'mada' | 'system';
+  title?: string;
+  channel?: string;
+  durationSec?: number;
+  taskId?: string;
+}
+
+export interface OpenLocalMediaResult {
+  opened: boolean;
+  usedMada?: boolean;
+  madaInstalled?: boolean;
+  missing?: boolean;
+  error?: string;
+}
 
 export interface AppSettings {
   theme: ThemeMode;
@@ -138,6 +156,7 @@ export interface AppSettings {
   downloadPath: string;
   autoSubfolders: boolean;
   sequentialCarouselNaming: boolean;
+  defaultPlayer: DefaultPlayerMode;
   cookiesConfigured: {
     youtube: boolean;
     instagram: boolean;

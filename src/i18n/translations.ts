@@ -222,7 +222,7 @@ const ar = {
     pasteFailed: 'تعذّر الوصول للحافظة، الصق يدوياً',
     downloadStarted: 'بدأ التحميل وأُضيف إلى القائمة',
     downloadCompleted: (title: string) => `اكتمل: ${title}`,
-    openedInMada: 'تم إرسال الملف إلى مشغّل مدى (معاينة)',
+    openedInMada: 'جارٍ الفتح في مشغّل مدى',
     movedToTrash: (n: number) => `نُقل ${n} إلى سلة المهملات (24 ساعة)`,
     deletedForever: (n: number) => `تم الحذف النهائي لـ ${n} عناصر`,
     restored: (n: number) => `تمت استعادة ${n} عناصر`,

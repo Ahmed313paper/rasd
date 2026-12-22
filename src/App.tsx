@@ -2,6 +2,7 @@ import React from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import { BottomTabBar } from './components/BottomTabBar';
 import { Dialogs } from './components/Dialogs';
+import { PlayerPickerModal } from './components/PlayerPickerModal';
 import { SelectionChrome } from './components/SelectionChrome';
 import { ShareSheet } from './components/ShareSheet';
 import { SplashScreen } from './components/SplashScreen';
@@ -94,6 +95,9 @@ const RasidShell: React.FC = () => {
 
       {/* Modals: Smart Web APK, Cookies, Directory Picker, QR */}
       <Dialogs />
+
+      {/* Default Media Player Picker Modal (MADA vs System, Once vs Always) */}
+      <PlayerPickerModal />
 
       {/* Floating Toast (above bottom bars, respects safe-area) */}
       <AnimatePresence>

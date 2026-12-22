@@ -257,35 +257,112 @@ class RasidNativePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun isMadaInstalled(call: PluginCall) {
+        val installed = context.packageManager.getLaunchIntentForPackage(MADA_PACKAGE) != null
+        call.resolve(JSObject().apply {
+            put("installed", installed)
+            put("packageName", MADA_PACKAGE)
+        })
+    }
+
+    @PluginMethod
     fun openInMada(call: PluginCall) {
-        val filePath = call.getString("filePath") ?: return call.reject("Missing filePath")
-        val file = File(filePath)
-        if (!file.exists()) {
-            call.reject("File not found: $filePath")
+        openLocalMediaInternal(call, forceTarget = call.getString("target") ?: "mada")
+    }
+
+    @PluginMethod
+    fun openLocalMedia(call: PluginCall) {
+        openLocalMediaInternal(call, forceTarget = call.getString("target") ?: "mada")
+    }
+
+    private fun openLocalMediaInternal(call: PluginCall, forceTarget: String) {
+        val rawPath = call.getString("filePath")?.trim().orEmpty()
+        if (rawPath.isBlank()) {
+            call.resolve(JSObject().put("opened", false).put("missing", true).put("error", "الملف غير موجود في التخزين"))
+            return
+        }
+        // Strict local-only guard: NEVER pass a remote http:// or https:// URL to MADA or system player
+        if (rawPath.startsWith("http://", ignoreCase = true) || rawPath.startsWith("https://", ignoreCase = true)) {
+            call.resolve(JSObject().put("opened", false).put("missing", true).put("error", "لا يمكن فتح رابط بعيد في المشغّل المحلي"))
+            return
+        }
+
+        val file = File(rawPath)
+        if (!file.exists() || file.length() <= 0L) {
+            call.resolve(JSObject().put("opened", false).put("missing", true).put("error", "الملف غير موجود في التخزين"))
             return
         }
 
         try {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val authority = "${context.packageName}.fileprovider"
+            val mediaUri = FileProvider.getUriForFile(context, authority, file)
+            val mimeType = resolveMimeType(file.extension)
+            val title = call.getString("title")?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
+            val channel = call.getString("channel").orEmpty()
+            val durationSec = call.getInt("durationSec") ?: 0
+            val taskId = call.getString("taskId").orEmpty()
+
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, resolveMimeType(file.extension))
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                setDataAndType(mediaUri, mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra("source_app", "rasid")
+                putExtra("title", title)
+                putExtra(Intent.EXTRA_TITLE, title)
+                if (channel.isNotBlank()) {
+                    putExtra("channel", channel)
+                    putExtra("artist", channel)
+                }
+                if (durationSec > 0) {
+                    putExtra("duration", durationSec * 1000L)
+                }
+                if (taskId.isNotBlank()) {
+                    putExtra("rasid_task_id", taskId)
+                    val thumbFile = File(File(context.applicationContext.filesDir, "thumbnails"), "${taskId.replace(Regex("""[^a-zA-Z0-9._-]"""), "_").take(64)}.jpg")
+                    if (thumbFile.exists() && thumbFile.length() > 0L) {
+                        val thumbUri = FileProvider.getUriForFile(context, authority, thumbFile)
+                        putExtra("thumbnail_uri", thumbUri.toString())
+                    }
+                }
             }
 
-            val madaPackage = "app.mirva.mada"
-            val hasMada = context.packageManager.getLaunchIntentForPackage(madaPackage) != null
-            val launchIntent = if (hasMada) {
-                viewIntent.setPackage(madaPackage)
+            // Attach sidecar .lrc or .srt subtitle/lyrics via ClipData so FLAG_GRANT_READ_URI_PERMISSION covers it
+            val clipData = ClipData.newRawUri(title, mediaUri)
+            val baseNoExt = file.absolutePath.substringBeforeLast('.')
+            val lrcFile = File("$baseNoExt.lrc").takeIf { it.exists() && it.length() > 0L }
+            val srtFile = File("$baseNoExt.srt").takeIf { it.exists() && it.length() > 0L }
+            if (lrcFile != null) {
+                val lrcUri = FileProvider.getUriForFile(context, authority, lrcFile)
+                clipData.addItem(ClipData.Item(lrcUri))
+                viewIntent.putExtra("lyrics_uri", lrcUri.toString())
+            }
+            if (srtFile != null) {
+                val srtUri = FileProvider.getUriForFile(context, authority, srtFile)
+                clipData.addItem(ClipData.Item(srtUri))
+                viewIntent.putExtra("subtitle_uri", srtUri.toString())
+            }
+            viewIntent.clipData = clipData
+
+            val hasMada = context.packageManager.getLaunchIntentForPackage(MADA_PACKAGE) != null
+            val launchIntent = if (forceTarget == "mada" && hasMada) {
+                viewIntent.setPackage(MADA_PACKAGE)
             } else {
-                Intent.createChooser(viewIntent, "Open with")
+                Intent.createChooser(viewIntent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
 
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(launchIntent)
-            call.resolve(JSObject().put("opened", true))
+            call.resolve(JSObject().apply {
+                put("opened", true)
+                put("usedMada", forceTarget == "mada" && hasMada)
+                put("madaInstalled", hasMada)
+            })
         } catch (e: Exception) {
-            call.reject("No app found to open file: ${e.message}")
+            Log.w(RasidEngine.TAG, "openLocalMedia failed: ${e.message}")
+            call.resolve(JSObject().put("opened", false).put("error", e.message ?: "تعذّر فتح الملف"))
         }
+    }
+
+    companion object {
+        const val MADA_PACKAGE = "com.mirva.mada"
     }
 
     @PluginMethod

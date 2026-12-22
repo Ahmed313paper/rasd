@@ -449,6 +449,17 @@ export function createMockRasidBridge(): RasidNativePlugin {
       return checkLatestGitHubRelease({ currentVersion: currentVersion || APP_VERSION, force });
     },
 
+    async isMadaInstalled(): Promise<boolean> {
+      return true;
+    },
+
+    async openLocalMedia(req) {
+      if (!req.filePath || /^https?:\/\//i.test(req.filePath.trim())) {
+        return { opened: false, missing: true, error: 'الملف غير موجود في التخزين' };
+      }
+      return { opened: true, usedMada: req.target === 'mada', madaInstalled: true };
+    },
+
     async openInMada(_filePath: string): Promise<boolean> {
       return true;
     },

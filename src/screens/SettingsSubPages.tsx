@@ -20,7 +20,7 @@ import { MirvaLeafMark, RasidLogoMark } from '../components/RasidIcons';
 import { APP_BUILD_SHA } from '../config/release';
 import { writeClipboardText } from '../native/rasidBridge';
 import { useRasidStore } from '../store/useRasidStore';
-import type { DefaultResolution, LanguageMode, ThemeMode } from '../types/rasid';
+import type { DefaultPlayerMode, DefaultResolution, LanguageMode, ThemeMode } from '../types/rasid';
 import { formatBytes, formatTrashRemaining } from '../utils/selectionLogic';
 
 const PRESET_PATHS = [
@@ -247,6 +247,49 @@ export const SettingsSubPages: React.FC = () => {
                     checked={settings.editorSafeDefault}
                     onChange={(v) => updateSettings({ editorSafeDefault: v })}
                   />
+
+                  {/* Default Media Player Selector (Ask / MADA Always / System) */}
+                  <div
+                    className="rounded-2xl p-4 space-y-3"
+                    style={{ backgroundColor: 'var(--card)', border: '1px solid var(--border)' }}
+                  >
+                    <div>
+                      <div className="text-[13px] font-bold" style={{ color: 'var(--text)' }}>
+                        {isRTL ? 'المشغّل الافتراضي' : 'Default media player'}
+                      </div>
+                      <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                        {isRTL
+                          ? 'التطبيق الذي يفتح التحميلات المكتملة عند النقر عليها'
+                          : 'App used when tapping completed downloads'}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'ask', ar: 'سؤال كل مرة', en: 'Ask every time' },
+                          { id: 'mada', ar: 'مدى دائماً', en: 'MADA always' },
+                          { id: 'system', ar: 'مشغّل النظام', en: 'System player' },
+                        ] as Array<{ id: DefaultPlayerMode; ar: string; en: string }>
+                      ).map((opt) => {
+                        const active = (settings.defaultPlayer ?? 'ask') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => updateSettings({ defaultPlayer: opt.id })}
+                            className="min-h-[42px] px-2 rounded-xl text-[12px] font-bold cursor-pointer transition-colors"
+                            style={{
+                              backgroundColor: active ? 'var(--accent)' : 'var(--bg-elevated)',
+                              color: active ? 'var(--accent-ink)' : 'var(--text-secondary)',
+                              border: `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
+                            }}
+                          >
+                            {isRTL ? opt.ar : opt.en}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
                   <div
                     className="rounded-2xl p-4 space-y-3"

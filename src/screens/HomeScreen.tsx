@@ -33,7 +33,7 @@ export const HomeScreen: React.FC = () => {
     analyzeAndOpenSheet,
     openDemoSheet,
     downloads,
-    openInMada,
+    openCompletedMedia,
     setActiveTab,
     openDialog,
     showToast,
@@ -504,13 +504,31 @@ export const HomeScreen: React.FC = () => {
             </div>
 
             <div
-              className="rounded-2xl p-3.5 flex items-center gap-3"
+              role="button"
+              tabIndex={0}
+              onClick={() => void openCompletedMedia(lastCompleted)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  void openCompletedMedia(lastCompleted);
+                }
+              }}
+              className="rounded-2xl p-3.5 flex items-center gap-3 cursor-pointer active:opacity-90 transition-opacity"
               style={{
                 backgroundColor: 'var(--card)',
                 border: '1px solid var(--border)',
               }}
             >
-              <MediaThumb theme={lastCompleted.thumbTheme} className="w-14 h-14" compact />
+              {lastCompleted.thumbnailUrl ? (
+                <img
+                  src={lastCompleted.thumbnailUrl}
+                  alt={lastCompleted.title}
+                  className="w-14 h-14 rounded-xl object-cover shrink-0"
+                  style={{ border: '1px solid var(--border)' }}
+                />
+              ) : (
+                <MediaThumb theme={lastCompleted.thumbTheme} className="w-14 h-14" compact />
+              )}
               <div className="flex-1 min-w-0">
                 <div
                   className="text-[13.5px] font-semibold truncate"
@@ -530,7 +548,10 @@ export const HomeScreen: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => openInMada(lastCompleted.filePath)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void openCompletedMedia(lastCompleted);
+                }}
                 className="min-h-[40px] px-3 rounded-xl flex items-center gap-1.5 text-[12px] font-bold shrink-0 cursor-pointer"
                 style={{
                   backgroundColor: 'var(--accent-soft)',

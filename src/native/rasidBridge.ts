@@ -14,6 +14,8 @@ import type {
   EngineDiagnostics,
   InstalledAppInfo,
   MediaAnalysis,
+  OpenLocalMediaRequest,
+  OpenLocalMediaResult,
   ProgressEventPayload,
   ReleaseInfo,
   StorageStats,
@@ -44,6 +46,8 @@ export interface RasidNativePlugin {
   cleanTempParts(): Promise<{ removedCount: number; freedBytes: number }>;
   updateYtDlpEngine(currentVersion: string): Promise<{ version: string; updated: boolean }>;
   checkAppUpdates(currentVersion: string, force?: boolean): Promise<ReleaseInfo>;
+  isMadaInstalled(): Promise<boolean>;
+  openLocalMedia(req: OpenLocalMediaRequest): Promise<OpenLocalMediaResult>;
   openInMada(filePath: string): Promise<boolean>;
   openCookiesLogin(platform: CookiePlatform): Promise<CookiesLoginResult>;
   clearCookies(platform: CookiePlatform): Promise<boolean>;
@@ -98,6 +102,8 @@ interface RawCapacitorRasidPlugin {
   }>;
   cleanTempParts(): Promise<{ removedCount: number; freedBytes: number }>;
   updateYtDlpEngine(): Promise<{ started: boolean; version?: string; updated?: boolean }>;
+  isMadaInstalled(): Promise<{ installed: boolean; packageName?: string }>;
+  openLocalMedia(options: Record<string, unknown>): Promise<OpenLocalMediaResult>;
   openInMada(options: { filePath: string }): Promise<{ opened: boolean }>;
   openExternalUrl(options: { url: string }): Promise<{ opened: boolean }>;
   openCookiesLogin(options: { platform: CookiePlatform }): Promise<CookiesLoginResult>;
@@ -612,8 +618,35 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
       return checkLatestGitHubRelease({ currentVersion, force });
     },
 
+    async isMadaInstalled(): Promise<boolean> {
+      try {
+        const res = await CapacitorRasidNative.isMadaInstalled();
+        return Boolean(res?.installed);
+      } catch {
+        return false;
+      }
+    },
+
+    async openLocalMedia(req: OpenLocalMediaRequest): Promise<OpenLocalMediaResult> {
+      if (!req.filePath || /^https?:\/\//i.test(req.filePath.trim())) {
+        return { opened: false, missing: true, error: 'الملف غير موجود في التخزين' };
+      }
+      try {
+        return await CapacitorRasidNative.openLocalMedia({
+          filePath: req.filePath,
+          target: req.target,
+          title: req.title ?? '',
+          channel: req.channel ?? '',
+          durationSec: req.durationSec ?? 0,
+          taskId: req.taskId ?? '',
+        });
+      } catch (e) {
+        return { opened: false, error: e instanceof Error ? e.message : String(e) };
+      }
+    },
+
     async openInMada(filePath: string): Promise<boolean> {
-      const res = await CapacitorRasidNative.openInMada({ filePath });
+      const res = await bridge.openLocalMedia({ filePath, target: 'mada' });
       return Boolean(res?.opened);
     },
 

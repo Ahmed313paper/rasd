@@ -53,6 +53,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   downloadPath: '/storage/emulated/0/Download/RASID',
   autoSubfolders: true,
   sequentialCarouselNaming: true,
+  defaultPlayer: 'ask',
   cookiesConfigured: {
     youtube: false,
     instagram: false,

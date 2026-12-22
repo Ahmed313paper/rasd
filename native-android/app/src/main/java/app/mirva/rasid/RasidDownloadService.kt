@@ -473,7 +473,7 @@ class RasidDownloadService : Service() {
                     val finalBytes = finalFile?.length() ?: 0L
 
                     if (finalFile != null) {
-                        MediaScannerConnection.scanFile(applicationContext, arrayOf(finalFile.absolutePath), null, null)
+                        scanAndNotifyMediaAdded(finalFile, title)
                     }
 
                     Log.i(RasidEngine.TAG, "[$id] Completed via yt-dlp: $finalPath ($finalBytes bytes) rc=${response.exitCode}")
@@ -566,7 +566,7 @@ class RasidDownloadService : Service() {
             partFile.delete()
         }
         val finalBytes = finalFile.length()
-        MediaScannerConnection.scanFile(applicationContext, arrayOf(finalFile.absolutePath), null, null)
+        scanAndNotifyMediaAdded(finalFile, title)
         Log.i(RasidEngine.TAG, "[$id] Direct single download completed: ${finalFile.absolutePath} ($finalBytes bytes)")
         postTerminalNotification(id, title, completed = true, detail = "اكتمل التحميل · ${formatNotifSize(finalBytes)}")
         emitProgressAsync(id, "completed", 100.0, finalBytes, finalBytes, 0L, 0L, null, finalFile.absolutePath)
@@ -646,7 +646,7 @@ class RasidDownloadService : Service() {
             if (!activeIds.contains(id)) return
 
             val finalBytes = finalFile.length()
-            MediaScannerConnection.scanFile(applicationContext, arrayOf(finalFile.absolutePath), null, null)
+            scanAndNotifyMediaAdded(finalFile, title)
             Log.i(RasidEngine.TAG, "[$id] Adaptive download + mux completed: ${finalFile.absolutePath} ($finalBytes bytes)")
             postTerminalNotification(id, title, completed = true, detail = "اكتمل التحميل · ${formatNotifSize(finalBytes)}")
             emitProgressAsync(id, "completed", 100.0, finalBytes, finalBytes, 0L, 0L, null, finalFile.absolutePath)
@@ -1249,6 +1249,39 @@ class RasidDownloadService : Service() {
             }
         } finally {
             activeMuxProcesses.remove(id)
+        }
+    }
+
+    private fun scanAndNotifyMediaAdded(file: File, title: String) {
+        val mime = when (file.extension.lowercase()) {
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "opus", "ogg" -> "audio/ogg"
+            "mkv" -> "video/x-matroska"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            else -> "video/mp4"
+        }
+        val baseNoExt = file.absolutePath.substringBeforeLast('.')
+        val lyricsPath = File("$baseNoExt.lrc").takeIf { it.exists() }?.absolutePath
+            ?: File("$baseNoExt.srt").takeIf { it.exists() }?.absolutePath
+        MediaScannerConnection.scanFile(
+            applicationContext,
+            arrayOf(file.absolutePath),
+            arrayOf(mime)
+        ) { path, uri ->
+            try {
+                val broadcast = Intent("app.mirva.action.MEDIA_ADDED").apply {
+                    setPackage(RasidNativePlugin.MADA_PACKAGE)
+                    putExtra("file_path", path ?: file.absolutePath)
+                    if (uri != null) putExtra("media_uri", uri.toString())
+                    putExtra("title", title)
+                    putExtra("mime_type", mime)
+                    if (!lyricsPath.isNullOrBlank()) putExtra("lyrics_path", lyricsPath)
+                }
+                applicationContext.sendBroadcast(broadcast)
+            } catch (_: Throwable) {
+            }
         }
     }
 

@@ -10,6 +10,8 @@ import {
   formatDuration,
   formatEta,
   resolveCardMediaStyle,
+  resolvePlayerAction,
+  validateLocalMediaPath,
 } from './selectionLogic';
 import {
   compareSemVer,
@@ -409,4 +411,18 @@ test('buildFfmpegMuxArgs defaults to -c copy and only transcodes when Editor-Saf
   });
   assert.equal(editorSafeVp9[editorSafeVp9.indexOf('-c:v') + 1], 'libx264');
   assert.ok(editorSafeVp9.includes('ultrafast'));
+});
+
+test('validateLocalMediaPath rejects remote http/https URLs and resolvePlayerAction handles ask/mada/system', () => {
+  assert.deepEqual(validateLocalMediaPath('/storage/emulated/0/Download/RASID/Videos/clip.mp4'), { ok: true });
+  assert.deepEqual(validateLocalMediaPath('https://www.youtube.com/watch?v=abc123'), { ok: false, reason: 'remote_url' });
+  assert.deepEqual(validateLocalMediaPath('http://cdn.example.com/v.mp4'), { ok: false, reason: 'remote_url' });
+  assert.deepEqual(validateLocalMediaPath('   '), { ok: false, reason: 'empty' });
+  assert.deepEqual(validateLocalMediaPath(null), { ok: false, reason: 'empty' });
+
+  assert.deepEqual(resolvePlayerAction('ask', true), { action: 'prompt' });
+  assert.deepEqual(resolvePlayerAction('ask', false), { action: 'prompt' });
+  assert.deepEqual(resolvePlayerAction('mada', true), { action: 'launch', target: 'mada' });
+  assert.deepEqual(resolvePlayerAction('mada', false), { action: 'launch', target: 'system' });
+  assert.deepEqual(resolvePlayerAction('system', true), { action: 'launch', target: 'system' });
 });
