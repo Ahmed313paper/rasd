@@ -7,6 +7,7 @@
  * before cutting a release (format: "owner/repo").
  */
 const DEFAULT_PLACEHOLDER_REPO = 'OWNER/rasid';
+const DEFAULT_GITHUB_REPO = 'Ahmed313paper/rasd';
 
 const envRepo =
   typeof import.meta !== 'undefined' &&
@@ -14,7 +15,7 @@ const envRepo =
   typeof import.meta.env.VITE_GITHUB_REPO === 'string' &&
   import.meta.env.VITE_GITHUB_REPO.trim().length > 0
     ? import.meta.env.VITE_GITHUB_REPO.trim().replace(/^\/+|\/+$/g, '')
-    : DEFAULT_PLACEHOLDER_REPO;
+    : DEFAULT_GITHUB_REPO;
 
 export const GITHUB_REPO: string = envRepo;
 export const IS_REPO_CONFIGURED: boolean =
