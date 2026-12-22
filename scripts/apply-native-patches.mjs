@@ -36,6 +36,13 @@ function copyRecursive(src, dest) {
       count += copyRecursive(srcPath, destPath);
     } else {
       fs.copyFileSync(srcPath, destPath);
+      if (entry.name.endsWith('.kt')) {
+        const conflictingJava = path.join(dest, `${entry.name.slice(0, -3)}.java`);
+        if (fs.existsSync(conflictingJava)) {
+          fs.unlinkSync(conflictingJava);
+          console.log(`[rasid-patch] Removed conflicting ${path.relative(rootDir, conflictingJava)}.`);
+        }
+      }
       count += 1;
     }
   }
