@@ -2,7 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sanitizeLink } from './linkSanitizer';
 import { parseCaptions, deduplicateRollingCues, convertToCleanLrc, convertToCleanSrt } from './lyricsCleaner';
-import { computeSelectionActions, buildTargetPath, formatBytes, formatDuration } from './selectionLogic';
+import {
+  computeSelectionActions,
+  buildTargetPath,
+  formatBytes,
+  formatCompactProgress,
+  formatDuration,
+  formatEta,
+  resolveCardMediaStyle,
+} from './selectionLogic';
 import {
   compareSemVer,
   computeVersionCode,
@@ -270,4 +278,52 @@ test('instagramEmbedParser extracts Reel video URL with unescaping, handles miss
   const privateRes = parseInstagramEmbedHtml(privateHtml);
   assert.equal(privateRes.status, 'private_or_login');
   assert.equal(privateRes.slides.length, 0);
+});
+
+test('selectionLogic formats compact progress, ETA, and resolves distinct Audio/Video/Image card styles', () => {
+  const MB = 1024 * 1024;
+  const KB = 1024;
+
+  // Same unit avoids duplicating "MB"
+  assert.equal(formatCompactProgress(8.1 * MB, 120.7 * MB), '8.1 / 120.7 MB');
+  // Different units keep both units
+  assert.equal(formatCompactProgress(776 * KB, 20.7 * MB), '776 KB / 20.7 MB');
+  // Zero downloaded / unknown total
+  assert.equal(formatCompactProgress(0, 20.7 * MB), '0 / 20.7 MB');
+  assert.equal(formatCompactProgress(4.5 * MB, 0), '4.5 MB');
+  assert.equal(formatCompactProgress(0, 0), '…');
+
+  // ETA formatting
+  assert.equal(formatEta(0), '--:--');
+  assert.equal(formatEta(45), '45s');
+  assert.equal(formatEta(631), '10:31');
+  assert.equal(formatEta(3665), '1:01:05');
+
+  // Distinct Audio / Video / Image card styles
+  const audioStyle = resolveCardMediaStyle(
+    { kind: 'audio', container: 'm4a', bitrate: '128 kbps', formatLabel: 'Audio M4A (128 kbps)' },
+    'ar'
+  );
+  assert.equal(audioStyle.kind, 'audio');
+  assert.equal(audioStyle.shape, 'square');
+  assert.equal(audioStyle.accentTone, 'audio');
+  assert.equal(audioStyle.pillText, 'صوت · M4A 128k');
+
+  const videoStyle = resolveCardMediaStyle(
+    { kind: 'video', container: 'mp4', resolution: '1080p', formatLabel: '1080p MP4 (H.264)' },
+    'ar'
+  );
+  assert.equal(videoStyle.kind, 'video');
+  assert.equal(videoStyle.shape, 'landscape');
+  assert.equal(videoStyle.accentTone, 'video');
+  assert.equal(videoStyle.pillText, 'فيديو · 1080p');
+
+  const imageStyle = resolveCardMediaStyle(
+    { kind: 'image', container: 'jpg', formatLabel: 'Photo', slideCount: 5 },
+    'ar'
+  );
+  assert.equal(imageStyle.kind, 'image');
+  assert.equal(imageStyle.shape, 'square');
+  assert.equal(imageStyle.accentTone, 'image');
+  assert.equal(imageStyle.pillText, 'معرض (5)');
 });

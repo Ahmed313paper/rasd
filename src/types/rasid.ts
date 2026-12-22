@@ -218,4 +218,5 @@ export interface ProgressEventPayload {
   errorMessage?: string;
   justCompletedAt?: number;
   filePath?: string;
+  thumbnailUrl?: string;
 }

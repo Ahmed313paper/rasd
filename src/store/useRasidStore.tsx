@@ -273,6 +273,7 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             justCompletedAt: payload.justCompletedAt ?? item.justCompletedAt,
             errorMessage: payload.errorMessage,
             filePath: payload.filePath ?? item.filePath,
+            thumbnailUrl: payload.thumbnailUrl || item.thumbnailUrl,
           };
         })
       );

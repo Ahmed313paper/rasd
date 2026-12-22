@@ -595,7 +595,14 @@ class ShareReceiverActivity : AppCompatActivity() {
             put("sourceUrl", analysis.cleanUrl)
             put("durationSec", analysis.durationSec)
             put("thumbTheme", if (analysis.platform == "instagram") "reel" else "youtube")
-            if (!analysis.thumbnailDataUri.isNullOrBlank()) put("thumbnailUrl", analysis.thumbnailDataUri)
+            val resolvedThumb = analysis.thumbnailDataUri
+                ?.takeIf { it.isNotBlank() }
+                ?: analysis.thumbnailUrl?.takeIf { it.isNotBlank() }
+                ?: if (analysis.platform == "youtube") {
+                    RasidThumbnailCache.normalizeYouTubeId(analysis.videoId, analysis.cleanUrl)
+                        ?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+                } else null
+            if (!resolvedThumb.isNullOrBlank()) put("thumbnailUrl", resolvedThumb)
             put("createdAt", System.currentTimeMillis())
             put("editorSafe", true)
         }
@@ -603,6 +610,7 @@ class ShareReceiverActivity : AppCompatActivity() {
 
         val reqObj = JSONObject().apply {
             put("id", id)
+            put("videoId", analysis.videoId)
             put("url", analysis.cleanUrl)
             put("mode", selectedMode)
             put("formatId", chosen.id)
@@ -613,6 +621,11 @@ class ShareReceiverActivity : AppCompatActivity() {
             put("targetDirectory", targetDir)
             put("filePath", filePath)
             put("title", analysis.title)
+            if (!analysis.thumbnailDataUri.isNullOrBlank()) {
+                put("thumbnailUrl", analysis.thumbnailDataUri)
+            } else if (!analysis.thumbnailUrl.isNullOrBlank()) {
+                put("thumbnailUrl", analysis.thumbnailUrl)
+            }
             if (!analysis.playerClient.isNullOrBlank()) put("playerClient", analysis.playerClient)
         }
         val svcIntent = Intent(this, RasidDownloadService::class.java).apply {
@@ -622,13 +635,11 @@ class ShareReceiverActivity : AppCompatActivity() {
         ContextCompat.startForegroundService(this, svcIntent)
 
         val qualityShort = chosen.resolution ?: chosen.bitrate ?: chosen.label
+        downloadStarted = true
         Toast.makeText(applicationContext, "بدأ التحميل · $qualityShort", Toast.LENGTH_SHORT).show()
 
-        // Keep sheet open showing "تم بدء التحميل ✓" — ONLY × closes the popup
-        downloadStarted = true
-        downloadBtn.isEnabled = false
-        downloadBtn.alpha = 0.85f
-        downloadBtn.text = "تم بدء التحميل ✓"
+        // Immediately dismiss popup and return to YouTube / Instagram after enqueueing
+        finishCleanly()
     }
 
     private fun formatSize(bytes: Long?, approx: Boolean): String {

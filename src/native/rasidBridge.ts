@@ -430,6 +430,7 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
 
       await CapacitorRasidNative.startDownload({
         id,
+        videoId: request.analysis.videoId,
         url: request.analysis.cleanUrl,
         mode: request.mode,
         formatId: request.formatId ?? chosenFormat?.id ?? '',
@@ -441,6 +442,7 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
         targetDirectory: targetDir,
         filePath,
         title: item.title,
+        thumbnailUrl: request.analysis.thumbnailUrl ?? '',
         playerClient: request.analysis.playerClient ?? '',
       });
 

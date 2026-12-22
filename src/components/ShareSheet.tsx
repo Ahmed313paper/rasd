@@ -170,20 +170,17 @@ export const ShareSheet: React.FC = () => {
     if (!activeAnalysis) return;
     if (mode === 'carousel' && selectedSlideIds.size === 0) return;
 
-    const ok = await startDownload(
-      {
-        analysis: activeAnalysis,
-        mode,
-        formatId: selectedFormatId || visibleFormats[0]?.id,
-        selectedSlideIds: mode === 'carousel' ? Array.from(selectedSlideIds) : undefined,
-        subtitleLang: activeSubtitle?.lang,
-        editorSafe,
-        dualWriteLyrics,
-        sequentialNaming,
-        targetDirectory: settings.downloadPath,
-      },
-      { keepSheetOpen: true }
-    );
+    const ok = await startDownload({
+      analysis: activeAnalysis,
+      mode,
+      formatId: selectedFormatId || visibleFormats[0]?.id,
+      selectedSlideIds: mode === 'carousel' ? Array.from(selectedSlideIds) : undefined,
+      subtitleLang: activeSubtitle?.lang,
+      editorSafe,
+      dualWriteLyrics,
+      sequentialNaming,
+      targetDirectory: settings.downloadPath,
+    });
     if (ok) {
       setDownloadStarted(true);
     }

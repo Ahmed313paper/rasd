@@ -94,6 +94,23 @@ object RasidDownloadStore {
         if (changed) save(context, current)
     }
 
+    fun updateThumbnail(context: Context, id: String, thumbnailDataUri: String) = synchronized(lock) {
+        if (thumbnailDataUri.isBlank()) return
+        val current = getAll(context)
+        var changed = false
+        for (i in 0 until current.length()) {
+            val obj = current.optJSONObject(i) ?: continue
+            if (obj.optString("id") == id) {
+                if (obj.optString("thumbnailUrl").isBlank() || !obj.optString("thumbnailUrl").startsWith("data:image/")) {
+                    obj.put("thumbnailUrl", thumbnailDataUri)
+                    changed = true
+                }
+                break
+            }
+        }
+        if (changed) save(context, current)
+    }
+
     fun removeByIds(context: Context, ids: Set<String>) = synchronized(lock) {
         if (ids.isEmpty()) return
         val current = getAll(context)

@@ -55,6 +55,84 @@ export function formatBytes(bytes: number, decimals = 1): string {
   return `${Math.round(bytes)} B`;
 }
 
+/**
+ * Formats downloaded / total progress compactly:
+ * - Same unit -> "8.1 / 120.7 MB" (avoids repeating unit twice)
+ * - Different units -> "776 KB / 20.7 MB"
+ * - Unknown total -> "8.1 MB" or "…"
+ */
+export function formatCompactProgress(downloadedBytes: number, totalBytes: number): string {
+  const safeDl = Number.isFinite(downloadedBytes) && downloadedBytes > 0 ? downloadedBytes : 0;
+  const safeTot = Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : 0;
+
+  if (safeTot <= 0) {
+    return safeDl > 0 ? formatBytes(safeDl) : '…';
+  }
+  if (safeDl <= 0) {
+    return `0 / ${formatBytes(safeTot)}`;
+  }
+
+  const dlStr = formatBytes(safeDl);
+  const totStr = formatBytes(safeTot);
+  const dlParts = dlStr.split(' ');
+  const totParts = totStr.split(' ');
+
+  if (dlParts.length === 2 && totParts.length === 2 && dlParts[1] === totParts[1]) {
+    return `${dlParts[0]} / ${totParts[0]} ${totParts[1]}`;
+  }
+  return `${dlStr} / ${totStr}`;
+}
+
+export interface CardMediaBadge {
+  kind: MediaKind;
+  shape: 'landscape' | 'square';
+  pillText: string;
+  accentTone: 'video' | 'audio' | 'image';
+}
+
+export function resolveCardMediaStyle(
+  item: Pick<DownloadItem, 'kind' | 'resolution' | 'bitrate' | 'container' | 'formatLabel' | 'slideCount'>,
+  lang: 'ar' | 'en' = 'ar'
+): CardMediaBadge {
+  if (item.kind === 'audio') {
+    const ext = (item.container || 'm4a').toUpperCase();
+    const rawRate = item.bitrate || item.formatLabel.match(/(\d+)\s*k(?:bps)?/i)?.[0] || '';
+    const shortRate = rawRate ? rawRate.replace(/\s*kbps/i, 'k').replace(/\s+/g, '') : '';
+    const detail = shortRate ? `${ext} ${shortRate}` : ext;
+    return {
+      kind: 'audio',
+      shape: 'square',
+      pillText: lang === 'ar' ? `صوت · ${detail}` : `Audio · ${detail}`,
+      accentTone: 'audio',
+    };
+  }
+
+  if (item.kind === 'image') {
+    const isCarousel = (item.slideCount ?? 0) > 1;
+    return {
+      kind: 'image',
+      shape: 'square',
+      pillText:
+        lang === 'ar'
+          ? isCarousel
+            ? `معرض (${item.slideCount})`
+            : 'صورة'
+          : isCarousel
+          ? `Gallery (${item.slideCount})`
+          : 'Photo',
+      accentTone: 'image',
+    };
+  }
+
+  const res = item.resolution || item.formatLabel.match(/(\d{3,4}p|4K)/i)?.[1] || (item.container || 'MP4').toUpperCase();
+  return {
+    kind: 'video',
+    shape: 'landscape',
+    pillText: lang === 'ar' ? `فيديو · ${res}` : `Video · ${res}`,
+    accentTone: 'video',
+  };
+}
+
 export function formatSpeed(bytesPerSec: number): string {
   if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '0.0 MB/s';
   const mbPerSec = bytesPerSec / (1024 * 1024);

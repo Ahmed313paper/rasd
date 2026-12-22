@@ -1,7 +1,9 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   ExternalLink,
+  Images,
+  Music2,
   Pause,
   Play,
   RotateCcw,
@@ -9,7 +11,12 @@ import {
 } from 'lucide-react';
 import type { Translations } from '../i18n/translations';
 import type { DownloadItem } from '../types/rasid';
-import { formatBytes, formatEta, formatSpeed } from '../utils/selectionLogic';
+import {
+  formatCompactProgress,
+  formatEta,
+  formatSpeed,
+  resolveCardMediaStyle,
+} from '../utils/selectionLogic';
 import { MediaThumb } from './MediaThumb';
 import { PixelDissolveBar } from './PixelDissolveBar';
 
@@ -45,6 +52,11 @@ export const DownloadCard = React.memo<DownloadCardProps>(
     const timerRef = useRef<number | null>(null);
     const startPtRef = useRef<{ x: number; y: number } | null>(null);
     const longPressedRef = useRef(false);
+    const [imgError, setImgError] = useState(false);
+
+    useEffect(() => {
+      setImgError(false);
+    }, [item.thumbnailUrl]);
 
     const clearPress = useCallback(() => {
       if (timerRef.current !== null) {
@@ -56,7 +68,6 @@ export const DownloadCard = React.memo<DownloadCardProps>(
 
     const handlePointerDown = useCallback(
       (e: React.PointerEvent<HTMLElement>) => {
-        // Ignore right-clicks or taps directly on nested action buttons
         if (e.button !== 0 && e.pointerType === 'mouse') return;
         const target = e.target as HTMLElement;
         if (target.closest('button')) return;
@@ -108,6 +119,10 @@ export const DownloadCard = React.memo<DownloadCardProps>(
     const isPaused = item.status === 'paused';
     const isFailed = item.status === 'failed';
 
+    const lang: 'ar' | 'en' = t.appName === 'راصد' ? 'ar' : 'en';
+    const mediaStyle = resolveCardMediaStyle(item, lang);
+    const hasRealThumb = Boolean(item.thumbnailUrl && !imgError);
+
     const statusColor = isCompleted
       ? 'var(--success)'
       : isFailed
@@ -117,6 +132,55 @@ export const DownloadCard = React.memo<DownloadCardProps>(
       : 'var(--accent)';
 
     const statusLabel = t.downloads.status[item.status];
+    const pctInt = Math.max(0, Math.min(100, Math.round(item.progress)));
+    const statusWithPct =
+      item.status === 'downloading' || item.status === 'muxing'
+        ? `${statusLabel} · ${pctInt}%`
+        : statusLabel;
+
+    const cleanChannel =
+      item.channel && item.channel.trim().toLowerCase() !== item.platform.toLowerCase()
+        ? item.channel.trim()
+        : item.platform;
+
+    const pillStyle: React.CSSProperties =
+      mediaStyle.accentTone === 'audio'
+        ? {
+            backgroundColor: 'rgba(94, 178, 166, 0.14)',
+            color: '#7DD3C6',
+            border: '1px solid rgba(94, 178, 166, 0.34)',
+          }
+        : mediaStyle.accentTone === 'image'
+        ? {
+            backgroundColor: 'rgba(180, 152, 226, 0.14)',
+            color: '#D4BFFF',
+            border: '1px solid rgba(180, 152, 226, 0.32)',
+          }
+        : {
+            backgroundColor: 'var(--accent-soft)',
+            color: 'var(--accent)',
+            border: '1px solid rgba(229, 188, 138, 0.34)',
+          };
+
+    const thumbBoxClass =
+      mediaStyle.shape === 'landscape'
+        ? 'w-[84px] h-[50px] rounded-xl'
+        : 'w-[56px] h-[56px] rounded-xl';
+
+    const fallbackTheme =
+      item.kind === 'audio'
+        ? 'music'
+        : item.kind === 'image'
+        ? 'carousel'
+        : item.thumbTheme;
+
+    const progressSummary = formatCompactProgress(item.downloadedBytes, item.totalBytes);
+    const showSpeed = item.status === 'downloading' && item.speedBps > 0;
+    const speedEtaText = showSpeed
+      ? item.etaSec > 0
+        ? `${formatSpeed(item.speedBps)} · ${formatEta(item.etaSec)}`
+        : formatSpeed(item.speedBps)
+      : null;
 
     return (
       <article
@@ -140,10 +204,46 @@ export const DownloadCard = React.memo<DownloadCardProps>(
           boxShadow: 'var(--shadow-card)',
         }}
       >
+        {/* Header: Thumbnail + Title + Single concise subtitle row */}
         <div className="flex items-start gap-3">
-          {/* Thumbnail with optional selection check overlay */}
           <div className="relative shrink-0">
-            <MediaThumb theme={item.thumbTheme} className="w-[62px] h-[62px]" compact />
+            {hasRealThumb ? (
+              <div
+                className={`relative overflow-hidden ${thumbBoxClass}`}
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                <img
+                  src={item.thumbnailUrl}
+                  alt={item.title}
+                  loading="lazy"
+                  onError={() => setImgError(true)}
+                  className="w-full h-full object-cover"
+                />
+                {/* Subtle corner kind badge over real artwork */}
+                <span
+                  className="absolute bottom-1 end-1 w-5 h-5 rounded-md flex items-center justify-center"
+                  style={{
+                    backgroundColor: 'rgba(14, 13, 11, 0.78)',
+                    color: mediaStyle.accentTone === 'audio' ? '#7DD3C6' : '#E5BC8A',
+                  }}
+                  aria-hidden="true"
+                >
+                  {item.kind === 'audio' ? (
+                    <Music2 className="w-3 h-3" />
+                  ) : item.kind === 'image' ? (
+                    <Images className="w-3 h-3" />
+                  ) : (
+                    <Play className="w-2.5 h-2.5 fill-current" />
+                  )}
+                </span>
+              </div>
+            ) : (
+              <MediaThumb theme={fallbackTheme} className={thumbBoxClass} compact />
+            )}
+
             {isMultiSelect && (
               <span
                 className="absolute -top-1.5 -end-1.5 w-6 h-6 rounded-full flex items-center justify-center border-2"
@@ -159,17 +259,15 @@ export const DownloadCard = React.memo<DownloadCardProps>(
             )}
           </div>
 
-          {/* Info Column */}
           <div className="flex-1 min-w-0">
             <div className="flex items-start justify-between gap-2">
               <h3
-                className="text-[14px] font-semibold leading-snug line-clamp-2"
+                className="text-[13.5px] font-semibold leading-snug line-clamp-2 text-start"
                 style={{ color: 'var(--text)' }}
               >
                 {item.title}
               </h3>
 
-              {/* Compact inline selection trigger when not in selection mode (accessible) */}
               {!isMultiSelect && (
                 <button
                   type="button"
@@ -182,178 +280,176 @@ export const DownloadCard = React.memo<DownloadCardProps>(
               )}
             </div>
 
-            {/* Clean unboxed metadata row */}
-            <div
-              className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px]"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <span className="capitalize">{item.platform}</span>
-              <span aria-hidden="true">·</span>
-              <span dir="ltr" className="tabular-nums font-mono-tech text-[11px]">
-                {item.formatLabel}
+            {/* Single concise subtitle row: [Kind/Quality pill] · [Channel] */}
+            <div className="mt-1.5 flex items-center gap-1.5 min-w-0">
+              <span
+                className="px-2 py-0.5 rounded-md text-[10.5px] font-bold whitespace-nowrap shrink-0 leading-tight"
+                style={pillStyle}
+              >
+                {mediaStyle.pillText}
               </span>
               {item.subtitleFormat && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span
-                    dir="ltr"
-                    className="font-mono-tech text-[11px] font-medium"
-                    style={{ color: 'var(--accent)' }}
-                  >
-                    {item.subtitleFormat}
-                  </span>
-                </>
-              )}
-            </div>
-
-            {/* Status & Real-time telemetry row */}
-            <div className="mt-2.5 flex items-center justify-between gap-2 text-[11.5px]">
-              <span className="font-semibold" style={{ color: statusColor }}>
-                {statusLabel}
-              </span>
-
-              <div
-                dir="ltr"
-                className="flex items-center gap-2 tabular-nums font-mono-tech text-[11px]"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <span>
-                  {item.totalBytes > 0
-                    ? `${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}`
-                    : item.downloadedBytes > 0
-                    ? formatBytes(item.downloadedBytes)
-                    : '…'}
-                </span>
-                {item.status === 'downloading' && item.speedBps > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span style={{ color: 'var(--text-secondary)' }}>
-                      {formatSpeed(item.speedBps)}
-                    </span>
-                    {item.etaSec > 0 && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{formatEta(item.etaSec)}</span>
-                      </>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Progress Bar with Pixel Dissolve */}
-            <div className="mt-2">
-              <PixelDissolveBar
-                progress={item.progress}
-                status={item.status}
-                justCompletedAt={item.justCompletedAt}
-              />
-            </div>
-
-            {/* Explicit error box when download fails */}
-            {isFailed && item.errorMessage && (
-              <div
-                dir="ltr"
-                className="mt-2 rounded-xl px-2.5 py-2 text-[11px] font-mono-tech break-words selectable-text"
-                style={{
-                  backgroundColor: 'var(--danger-soft)',
-                  color: 'var(--danger)',
-                  border: '1px solid var(--danger)',
-                }}
-              >
-                {item.errorMessage}
-              </div>
-            )}
-
-            {/* Action Row (hidden during Multi-Select so taps exclusively toggle selection) */}
-            {!isMultiSelect && (
-              <div className="mt-2.5 flex items-center justify-between gap-2">
                 <span
-                  className="text-[11px] truncate"
-                  style={{ color: 'var(--text-muted)' }}
                   dir="ltr"
+                  className="px-1.5 py-0.5 rounded-md text-[10px] font-mono-tech font-semibold whitespace-nowrap shrink-0"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    color: 'var(--accent)',
+                    border: '1px solid var(--border)',
+                  }}
                 >
-                  {isMuxing
-                    ? t.downloads.muxingLockedHint
-                    : item.errorMessage
-                    ? item.errorMessage
-                    : item.channel}
+                  {item.subtitleFormat}
                 </span>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {isCompleted && item.kind === 'audio' && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenMada(item.filePath)}
-                      className="min-h-[36px] px-2.5 rounded-lg flex items-center gap-1 text-[11.5px] font-semibold cursor-pointer transition-colors"
-                      style={{
-                        backgroundColor: 'var(--accent-soft)',
-                        color: 'var(--accent)',
-                      }}
-                      aria-label={`${t.home.openInMada}: ${item.title}`}
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>{t.downloads.openMada}</span>
-                    </button>
-                  )}
-
-                  {(isActive || isMuxing) && (
-                    <button
-                      type="button"
-                      onClick={() => onPause(item.id)}
-                      disabled={isMuxing}
-                      className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--card-hover)',
-                        color: 'var(--text)',
-                        border: '1px solid var(--border)',
-                      }}
-                      aria-label={`${t.downloads.pause}: ${item.title}`}
-                      title={isMuxing ? t.downloads.muxingLockedHint : t.downloads.pause}
-                    >
-                      <Pause className="w-4 h-4" />
-                    </button>
-                  )}
-
-                  {(isPaused || isFailed) && (
-                    <button
-                      type="button"
-                      onClick={() => onResume(item.id)}
-                      className="min-h-[36px] px-2.5 rounded-lg flex items-center gap-1 text-[11.5px] font-semibold cursor-pointer transition-colors"
-                      style={{
-                        backgroundColor: 'var(--accent)',
-                        color: 'var(--accent-ink)',
-                      }}
-                      aria-label={`${isFailed ? t.downloads.retry : t.downloads.resume}: ${item.title}`}
-                    >
-                      {isFailed ? (
-                        <RotateCcw className="w-3.5 h-3.5" />
-                      ) : (
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                      )}
-                      <span>{isFailed ? t.downloads.retry : t.downloads.resume}</span>
-                    </button>
-                  )}
-
-                  {!isCompleted && (
-                    <button
-                      type="button"
-                      onClick={() => onCancel(item.id)}
-                      className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center transition-colors cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--danger-soft)',
-                        color: 'var(--danger)',
-                      }}
-                      aria-label={`${t.downloads.cancel}: ${item.title}`}
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
+              )}
+              <span aria-hidden="true" className="text-[11px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+                ·
+              </span>
+              <span
+                className="text-[11.5px] truncate min-w-0"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {cleanChannel}
+              </span>
+            </div>
           </div>
         </div>
+
+        {/* Sleek Progress Bar */}
+        <div className="mt-2.5">
+          <PixelDissolveBar
+            progress={item.progress}
+            status={item.status}
+            justCompletedAt={item.justCompletedAt}
+          />
+        </div>
+
+        {/* Telemetry Row: single-line, zero wrapping */}
+        <div className="mt-2 flex items-center justify-between gap-2 text-[11px] font-mono-tech tabular-nums">
+          <span
+            dir="ltr"
+            className="whitespace-nowrap shrink-0"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {progressSummary}
+          </span>
+
+          {speedEtaText ? (
+            <span
+              dir="ltr"
+              className="whitespace-nowrap shrink-0"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              {speedEtaText}
+            </span>
+          ) : isMuxing ? (
+            <span
+              className="text-[11px] whitespace-nowrap shrink-0"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              {t.downloads.muxingLockedHint}
+            </span>
+          ) : null}
+        </div>
+
+        {/* Explicit error box when download fails */}
+        {isFailed && item.errorMessage && (
+          <div
+            dir="ltr"
+            className="mt-2 rounded-xl px-2.5 py-2 text-[11px] font-mono-tech break-words selectable-text"
+            style={{
+              backgroundColor: 'var(--danger-soft)',
+              color: 'var(--danger)',
+              border: '1px solid var(--danger)',
+            }}
+          >
+            {item.errorMessage}
+          </div>
+        )}
+
+        {/* Footer / Controls Row */}
+        {!isMultiSelect && (
+          <div className="mt-2.5 flex items-center justify-between gap-2">
+            <span
+              className="text-[11.5px] font-semibold whitespace-nowrap shrink-0 tabular-nums"
+              style={{ color: statusColor }}
+            >
+              {statusWithPct}
+            </span>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isCompleted && item.kind === 'audio' && (
+                <button
+                  type="button"
+                  onClick={() => onOpenMada(item.filePath)}
+                  className="min-h-[34px] px-2.5 rounded-lg flex items-center gap-1 text-[11.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap"
+                  style={{
+                    backgroundColor: 'var(--accent-soft)',
+                    color: 'var(--accent)',
+                  }}
+                  aria-label={`${t.home.openInMada}: ${item.title}`}
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{t.downloads.openMada}</span>
+                </button>
+              )}
+
+              {(isActive || isMuxing) && (
+                <button
+                  type="button"
+                  onClick={() => onPause(item.id)}
+                  disabled={isMuxing}
+                  className="min-h-[34px] px-2.5 rounded-lg flex items-center gap-1.5 text-[11.5px] font-semibold transition-colors disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                  style={{
+                    backgroundColor: 'var(--card-hover)',
+                    color: 'var(--text)',
+                    border: '1px solid var(--border)',
+                  }}
+                  aria-label={`${t.downloads.pause}: ${item.title}`}
+                  title={isMuxing ? t.downloads.muxingLockedHint : t.downloads.pause}
+                >
+                  <Pause className="w-3.5 h-3.5" />
+                  <span>{lang === 'ar' ? 'إيقاف مؤقت' : t.downloads.pause}</span>
+                </button>
+              )}
+
+              {(isPaused || isFailed) && (
+                <button
+                  type="button"
+                  onClick={() => onResume(item.id)}
+                  className="min-h-[34px] px-2.5 rounded-lg flex items-center gap-1 text-[11.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap"
+                  style={{
+                    backgroundColor: 'var(--accent)',
+                    color: 'var(--accent-ink)',
+                  }}
+                  aria-label={`${isFailed ? t.downloads.retry : t.downloads.resume}: ${item.title}`}
+                >
+                  {isFailed ? (
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                  )}
+                  <span>{isFailed ? t.downloads.retry : t.downloads.resume}</span>
+                </button>
+              )}
+
+              {!isCompleted && (
+                <button
+                  type="button"
+                  onClick={() => onCancel(item.id)}
+                  className="min-h-[34px] px-2.5 rounded-lg flex items-center gap-1 text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  style={{
+                    backgroundColor: 'var(--danger-soft)',
+                    color: 'var(--danger)',
+                  }}
+                  aria-label={`${t.downloads.cancel}: ${item.title}`}
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>{t.downloads.cancel}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </article>
     );
   }
