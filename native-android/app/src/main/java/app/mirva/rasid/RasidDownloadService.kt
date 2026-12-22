@@ -128,11 +128,16 @@ class RasidDownloadService : Service() {
         val mode = req.optString("mode", "video")
         val formatId = req.optString("formatId", "")
         val editorSafe = req.optBoolean("editorSafe", true)
+        val playerClient = req.optString("playerClient", "")
         val requestedDir = req.optString("targetDirectory", "/storage/emulated/0/Download/RASID")
         val title = req.optString("title", "RASID Media").ifBlank { "RASID Media" }
 
         serviceScope.launch {
             var lastLine = ""
+            var lastDownloadedBytes = 0L
+            var lastTotalBytes = 0L
+            var lastSpeedBps = 0L
+            var lastEtaSec = 0L
             try {
                 if (!RasidEngine.ensureInitialized(applicationContext)) {
                     throw IllegalStateException(RasidEngine.ytDlpInitError ?: "YoutubeDL init failed")
@@ -141,15 +146,27 @@ class RasidDownloadService : Service() {
                 val outDir = resolveWritableDirectory(requestedDir)
                 val safeBase = title.replace(Regex("""[\\/:*?"<>|]+"""), "_").trim().take(64).ifBlank { id }
                 val outputTemplate = File(outDir, "$safeBase.%(ext)s").absolutePath
+                val platform = RasidEngine.detectPlatform(url)
+                val cookieFile = RasidEngine.findCookieFile(applicationContext, platform)
 
                 val dlRequest = YoutubeDLRequest(url).apply {
                     addOption("--continue")
                     addOption("--no-playlist")
                     addOption("--newline")
+                    addOption("--no-warnings")
+                    addOption(
+                        "--progress-template",
+                        "download:RASID_PROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress._percent_str)s"
+                    )
                     addOption("-o", outputTemplate)
 
-                    if (url.contains("youtube.com", true) || url.contains("youtu.be", true)) {
-                        addOption("--extractor-args", "youtube:player_client=android,web")
+                    if (playerClient.isNotBlank()) {
+                        addOption("--extractor-args", "youtube:player_client=$playerClient")
+                    } else if (RasidEngine.isYouTubeUrl(url)) {
+                        addOption("--extractor-args", "youtube:player_client=android_vr")
+                    }
+                    if (cookieFile != null) {
+                        addOption("--cookies", cookieFile.absolutePath)
                     }
 
                     if (mode == "audio") {
@@ -160,7 +177,7 @@ class RasidDownloadService : Service() {
                         if (formatId.isNotBlank()) {
                             addOption("-f", formatId)
                         } else if (editorSafe) {
-                            addOption("-f", "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[ext=mp4]/best")
+                            addOption("-f", "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[ext=mp4]/bv*+ba/b")
                         }
                         addOption("--merge-output-format", "mp4")
                     }
@@ -170,21 +187,66 @@ class RasidDownloadService : Service() {
                 updateNotification(title, "Downloading… 1%", 1, canPause = true)
 
                 val response = YoutubeDL.getInstance().execute(dlRequest, id) { progress, etaInSeconds, line ->
-                    if (!line.isNullOrBlank()) {
-                        lastLine = line.trim()
-                        Log.d(RasidEngine.TAG, "[$id] $lastLine")
+                    val trimmed = line?.trim().orEmpty()
+                    if (trimmed.isNotEmpty()) {
+                        lastLine = trimmed
                     }
-                    val isMux = lastLine.contains("[Merger]", true) ||
-                        lastLine.contains("[ExtractAudio]", true) ||
-                        lastLine.contains("[Fixup", true)
+
+                    if (trimmed.startsWith("RASID_PROG|")) {
+                        val parts = trimmed.split("|")
+                        if (parts.size >= 7) {
+                            val dlBytes = parts[1].toDoubleOrNull()?.toLong() ?: lastDownloadedBytes
+                            val totBytes = parts[2].toDoubleOrNull()?.toLong()
+                                ?: parts[3].toDoubleOrNull()?.toLong()
+                                ?: lastTotalBytes
+                            val spd = parts[4].toDoubleOrNull()?.toLong() ?: lastSpeedBps
+                            val eta = parts[5].toDoubleOrNull()?.toLong() ?: etaInSeconds.coerceAtLeast(0L)
+                            val pctStr = parts[6].replace("%", "").trim().toDoubleOrNull()
+                            val pct = (pctStr ?: if (totBytes > 0L) (dlBytes * 100.0 / totBytes) else progress.toDouble())
+                                .coerceIn(0.0, 99.0)
+
+                            if (dlBytes > 0L) lastDownloadedBytes = dlBytes
+                            if (totBytes > 0L) lastTotalBytes = totBytes
+                            lastSpeedBps = spd.coerceAtLeast(0L)
+                            lastEtaSec = eta.coerceAtLeast(0L)
+
+                            updateNotification(title, "Downloading… ${pct.toInt()}%", pct.toInt(), canPause = true)
+                            emitProgress(
+                                id,
+                                "downloading",
+                                pct,
+                                lastDownloadedBytes,
+                                lastTotalBytes,
+                                lastSpeedBps,
+                                lastEtaSec,
+                                null,
+                                null
+                            )
+                        }
+                        return@execute
+                    }
+
+                    val isMux = trimmed.contains("[Merger]", true) ||
+                        trimmed.contains("[ExtractAudio]", true) ||
+                        trimmed.contains("[Fixup", true)
                     if (isMux) {
                         muxingIds.add(id)
                         updateNotification(title, "Muxing with FFmpeg…", 99, canPause = false)
-                        emitProgress(id, "muxing", 99.0, 0L, 0L, 0L, 0L, null, null)
+                        emitProgress(id, "muxing", 99.0, lastDownloadedBytes, lastTotalBytes, 0L, 0L, null, null)
                     } else if (progress >= 0f) {
                         val pct = progress.toDouble().coerceIn(0.0, 99.0)
                         updateNotification(title, "Downloading… ${pct.toInt()}%", pct.toInt(), canPause = true)
-                        emitProgress(id, "downloading", pct, 0L, 0L, 0L, etaInSeconds.coerceAtLeast(0L), null, null)
+                        emitProgress(
+                            id,
+                            "downloading",
+                            pct,
+                            lastDownloadedBytes,
+                            lastTotalBytes,
+                            lastSpeedBps,
+                            etaInSeconds.coerceAtLeast(0L),
+                            null,
+                            null
+                        )
                     }
                 }
 
@@ -286,6 +348,18 @@ class RasidDownloadService : Service() {
             if (!errorMessage.isNullOrBlank()) put("errorMessage", errorMessage)
             if (!filePath.isNullOrBlank()) put("filePath", filePath)
         }
+        RasidDownloadStore.updateProgress(
+            applicationContext,
+            id,
+            status,
+            progress,
+            downloadedBytes,
+            totalBytes,
+            speedBps,
+            etaSec,
+            errorMessage,
+            filePath
+        )
         RasidEngine.activePlugin?.emitThrottledProgress(payload)
     }
 

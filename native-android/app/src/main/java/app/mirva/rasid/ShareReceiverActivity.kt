@@ -1,28 +1,77 @@
 package app.mirva.rasid
 
+import android.app.Dialog
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
-import android.net.Uri
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import com.getcapacitor.BridgeActivity
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.widget.CheckBox
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.util.Locale
 
 /**
- * Translucent, lightweight singleTask Share Receiver Activity.
- * Handles Intent.ACTION_SEND (text/plain) from YouTube, Instagram, Facebook, Chrome, etc.
+ * Instant, zero-WebView translucent Share Overlay Activity.
  *
- * Loads the Capacitor WebView directly at `?mode=share` so the 1.5s SplashScreen is
- * bypassed immediately and ONLY the Floating Share Bottom Sheet overlays the originating app.
- * Calls finish() cleanly when dismissed or after starting background download so no black
- * screen remains behind.
+ * Phase 1 (0ms): Immediately opens a sleek RASID dark bottom sheet over
+ * YouTube/Instagram showing the sanitized URL and "جارٍ فحص الجودات المتاحة…".
+ * Phase 2: Progressively fills real thumbnail, cleaned title, channel, duration,
+ * clickable video/audio quality chips, and Editor-Safe toggle.
+ * Phase 3: Tapping "بدء التحميل" persists to RasidDownloadStore, starts
+ * RasidDownloadService, shows a floating Toast, and immediately calls finish()
+ * so the user stays right inside YouTube/Instagram.
  */
-class ShareReceiverActivity : BridgeActivity() {
+class ShareReceiverActivity : AppCompatActivity() {
+
+    private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var sheetDialog: Dialog? = null
+
+    private var currentAnalysis: AnalyzedMedia? = null
+    private var selectedMode: String = "video" // "video" | "audio"
+    private var selectedFormat: ParsedFormat? = null
+    private var editorSafeEnabled: Boolean = true
+    private var currentCleanUrl: String = ""
+
+    // Views updated progressively
+    private lateinit var thumbView: ImageView
+    private lateinit var titleView: TextView
+    private lateinit var metaView: TextView
+    private lateinit var loadingContainer: LinearLayout
+    private lateinit var errorContainer: LinearLayout
+    private lateinit var errorTextView: TextView
+    private lateinit var modeRow: LinearLayout
+    private lateinit var videoTabBtn: TextView
+    private lateinit var audioTabBtn: TextView
+    private lateinit var formatsContainer: LinearLayout
+    private lateinit var editorSafeCheck: CheckBox
+    private lateinit var folderView: TextView
+    private lateinit var downloadBtn: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        registerPlugin(RasidNativePlugin::class.java)
         super.onCreate(savedInstanceState)
-
+        window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         handleShareIntent(intent)
     }
 
@@ -33,33 +82,558 @@ class ShareReceiverActivity : BridgeActivity() {
     }
 
     private fun handleShareIntent(intent: Intent?) {
-        val rawShared = intent?.takeIf { it.action == Intent.ACTION_SEND }
-            ?.getStringExtra(Intent.EXTRA_TEXT)
+        val rawShared = when (intent?.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        }
 
         val cleanUrl = rawShared?.let { RasidUrlSanitizer.extractAndSanitize(it) }
         if (cleanUrl == null) {
+            Toast.makeText(this, "لم يتم العثور على رابط صالح", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
 
-        // Buffer sanitized URL for immediate pickup by JS ShareSheet
-        MainActivity.pendingShareUrl = cleanUrl
-
-        // Keep WebView background transparent so the originating app shows beneath the sheet
-        bridge?.webView?.setBackgroundColor(Color.TRANSPARENT)
-
-        // Load directly at ?mode=share to skip SplashScreen.tsx
-        val encoded = Uri.encode(cleanUrl)
-        val startUrl = "https://localhost/?mode=share&share=$encoded"
-        bridge?.webView?.loadUrl(startUrl)
+        currentCleanUrl = cleanUrl
+        showInstantBottomSheet(cleanUrl)
+        runAnalysis(rawShared, bypassCache = false)
     }
 
-    /**
-     * Dismiss overlay cleanly without leaving a black activity task behind.
-     */
-    fun closeOverlay() {
-        runOnUiThread {
-            finishAndRemoveTask()
+    private fun dp(value: Int): Int = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP,
+        value.toFloat(),
+        resources.displayMetrics
+    ).toInt()
+
+    private fun roundedBg(fillHex: Int, radiusDp: Int, strokeHex: Int? = null): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(fillHex)
+            cornerRadius = dp(radiusDp).toFloat()
+            if (strokeHex != null) setStroke(dp(1), strokeHex)
         }
+    }
+
+    private fun showInstantBottomSheet(cleanUrl: String) {
+        sheetDialog?.dismiss()
+
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.setOnCancelListener { finishCleanly() }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(18), dp(12), dp(18), dp(18))
+            background = GradientDrawable().apply {
+                setColor(COLOR_CARD)
+                val r = dp(24).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setStroke(dp(1), COLOR_BORDER)
+            }
+        }
+
+        // Drag handle pill
+        val handle = View(this).apply {
+            background = roundedBg(0x44FAF6F0, 99)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(12)
+            }
+        }
+        root.addView(handle)
+
+        // Header row: thumbnail + title + close
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        thumbView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = roundedBg(COLOR_CHIP, 14, COLOR_BORDER)
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply {
+                marginEnd = dp(12)
+            }
+        }
+        headerRow.addView(thumbView)
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        titleView = TextView(this).apply {
+            text = cleanUrl
+            setTextColor(COLOR_TEXT)
+            textSize = 14.5f
+            setTypeface(null, Typeface.BOLD)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        titleCol.addView(titleView)
+
+        metaView = TextView(this).apply {
+            text = "راصد · منقّى ✓"
+            setTextColor(COLOR_ACCENT)
+            textSize = 12f
+            setPadding(0, dp(3), 0, 0)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        titleCol.addView(metaView)
+        headerRow.addView(titleCol)
+
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            setTextColor(COLOR_TEXT_SECONDARY)
+            textSize = 16f
+            gravity = Gravity.CENTER
+            background = roundedBg(COLOR_CHIP, 12)
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+                marginStart = dp(8)
+            }
+            setOnClickListener { finishCleanly() }
+        }
+        headerRow.addView(closeBtn)
+        root.addView(headerRow)
+
+        // Phase 1 Loading Bar
+        loadingContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(COLOR_CHIP, 14, COLOR_BORDER)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(14)
+            }
+        }
+        val spinner = ProgressBar(this).apply {
+            isIndeterminate = true
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                marginEnd = dp(10)
+            }
+        }
+        val loadingLabel = TextView(this).apply {
+            text = "جارٍ فحص الجودات المتاحة…"
+            setTextColor(COLOR_TEXT)
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+        }
+        loadingContainer.addView(spinner)
+        loadingContainer.addView(loadingLabel)
+        root.addView(loadingContainer)
+
+        // Error container (hidden initially)
+        errorContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = roundedBg(0x28E26D5A, 14, 0xFFE26D5A.toInt())
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(12)
+            }
+        }
+        errorTextView = TextView(this).apply {
+            setTextColor(COLOR_TEXT)
+            textSize = 11.5f
+            textDirection = View.TEXT_DIRECTION_LTR
+            setTextIsSelectable(true)
+        }
+        val retryBtn = TextView(this).apply {
+            text = "إعادة المحاولة"
+            setTextColor(COLOR_ACCENT_INK)
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = roundedBg(COLOR_ACCENT, 10)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+            setOnClickListener { runAnalysis(currentCleanUrl, bypassCache = true) }
+        }
+        errorContainer.addView(errorTextView)
+        errorContainer.addView(retryBtn)
+        root.addView(errorContainer)
+
+        // Mode switcher (فيديو / صوت)
+        modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+            background = roundedBg(COLOR_CHIP, 12, COLOR_BORDER)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(12)
+            }
+        }
+        videoTabBtn = TextView(this).apply {
+            text = "فيديو"
+            gravity = Gravity.CENTER
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(8), dp(9), dp(8), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                selectedMode = "video"
+                renderFormatsForMode()
+            }
+        }
+        audioTabBtn = TextView(this).apply {
+            text = "صوت"
+            gravity = Gravity.CENTER
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(8), dp(9), dp(8), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                selectedMode = "audio"
+                renderFormatsForMode()
+            }
+        }
+        modeRow.addView(videoTabBtn)
+        modeRow.addView(audioTabBtn)
+        root.addView(modeRow)
+
+        // Scrollable quality chips container
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+        formatsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(formatsContainer)
+        root.addView(scroll)
+
+        // Editor-Safe toggle
+        editorSafeCheck = CheckBox(this).apply {
+            text = "وضع المونتاج الآمن (H.264 + AAC)"
+            isChecked = true
+            visibility = View.GONE
+            setTextColor(COLOR_TEXT_SECONDARY)
+            textSize = 12.5f
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+            setOnCheckedChangeListener { _, checked -> editorSafeEnabled = checked }
+        }
+        root.addView(editorSafeCheck)
+
+        // Folder preview
+        folderView = TextView(this).apply {
+            text = "/storage/emulated/0/Download/RASID"
+            setTextColor(COLOR_TEXT_MUTED)
+            textSize = 11f
+            textDirection = View.TEXT_DIRECTION_LTR
+            background = roundedBg(COLOR_CHIP, 10, COLOR_BORDER)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+        root.addView(folderView)
+
+        // Primary CTA (#E5BC8A sand-gold with #1A140F dark text)
+        downloadBtn = TextView(this).apply {
+            text = "جارٍ التحضير…"
+            setTextColor(COLOR_ACCENT_INK)
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = roundedBg(COLOR_ACCENT, 16)
+            alpha = 0.45f
+            isEnabled = false
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(14)
+            }
+            setOnClickListener { enqueueDownloadAndDismiss() }
+        }
+        root.addView(downloadBtn)
+
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.BOTTOM)
+            setDimAmount(0.45f)
+        }
+        dialog.show()
+        sheetDialog = dialog
+    }
+
+    private fun runAnalysis(rawUrl: String, bypassCache: Boolean) {
+        loadingContainer.visibility = View.VISIBLE
+        errorContainer.visibility = View.GONE
+        modeRow.visibility = View.GONE
+        formatsContainer.removeAllViews()
+        editorSafeCheck.visibility = View.GONE
+        downloadBtn.isEnabled = false
+        downloadBtn.alpha = 0.45f
+        downloadBtn.text = "جارٍ التحضير…"
+
+        activityScope.launch {
+            try {
+                val analysis = withContext(Dispatchers.IO) {
+                    RasidEngine.analyzeMedia(applicationContext, rawUrl, bypassCache)
+                }
+                currentAnalysis = analysis
+                populateAnalysisUi(analysis)
+
+                // Load native thumbnail bitmap asynchronously
+                val thumbUrl = analysis.thumbnailUrl
+                if (!thumbUrl.isNullOrBlank()) {
+                    val bmp = withContext(Dispatchers.IO) {
+                        RasidEngine.fetchThumbnailBitmap(thumbUrl)
+                    }
+                    if (bmp != null && !isFinishing) {
+                        thumbView.setImageBitmap(bmp)
+                    }
+                }
+            } catch (e: Throwable) {
+                val err = RasidEngine.recordError("ShareOverlay.analyze", e)
+                loadingContainer.visibility = View.GONE
+                errorContainer.visibility = View.VISIBLE
+                errorTextView.text = err
+                downloadBtn.isEnabled = false
+                downloadBtn.alpha = 0.35f
+                downloadBtn.text = "تعذّر الفحص"
+            }
+        }
+    }
+
+    private fun populateAnalysisUi(analysis: AnalyzedMedia) {
+        loadingContainer.visibility = View.GONE
+        errorContainer.visibility = View.GONE
+        titleView.text = analysis.title
+        val durStr = if (analysis.durationSec > 0) " · ${formatDuration(analysis.durationSec)}" else ""
+        metaView.text = "${analysis.channel}$durStr · منقّى ✓"
+        modeRow.visibility = View.VISIBLE
+        selectedMode = if (analysis.formats.any { it.kind == "video" }) "video" else "audio"
+        renderFormatsForMode()
+    }
+
+    private fun renderFormatsForMode() {
+        val analysis = currentAnalysis ?: return
+        val isVideo = selectedMode == "video"
+
+        videoTabBtn.background = if (isVideo) roundedBg(COLOR_ACCENT, 10) else null
+        videoTabBtn.setTextColor(if (isVideo) COLOR_ACCENT_INK else COLOR_TEXT_SECONDARY)
+        audioTabBtn.background = if (!isVideo) roundedBg(COLOR_ACCENT, 10) else null
+        audioTabBtn.setTextColor(if (!isVideo) COLOR_ACCENT_INK else COLOR_TEXT_SECONDARY)
+
+        editorSafeCheck.visibility = if (isVideo) View.VISIBLE else View.GONE
+
+        val list = analysis.formats.filter { it.kind == selectedMode }
+        formatsContainer.removeAllViews()
+        if (list.isEmpty()) {
+            selectedFormat = null
+            downloadBtn.isEnabled = false
+            downloadBtn.alpha = 0.4f
+            downloadBtn.text = "لا توجد صيغ متاحة"
+            return
+        }
+
+        if (selectedFormat == null || selectedFormat?.kind != selectedMode) {
+            selectedFormat = list.firstOrNull { it.recommended } ?: list.first()
+        }
+
+        val hScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        val chipsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+
+        for (fmt in list) {
+            val active = fmt.id == selectedFormat?.id
+            val sizeLabel = formatSize(fmt.estimatedBytes, fmt.isApproximateSize)
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg(
+                    if (active) 0x26E5BC8A else COLOR_CHIP,
+                    14,
+                    if (active) COLOR_ACCENT else COLOR_BORDER
+                )
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = dp(8)
+                }
+                setOnClickListener {
+                    selectedFormat = fmt
+                    renderFormatsForMode()
+                }
+            }
+
+            val topLine = TextView(this).apply {
+                text = fmt.label
+                setTextColor(if (active) COLOR_ACCENT else COLOR_TEXT)
+                textSize = 12.5f
+                setTypeface(null, Typeface.BOLD)
+                textDirection = View.TEXT_DIRECTION_LTR
+            }
+            val bottomLine = TextView(this).apply {
+                text = sizeLabel
+                setTextColor(COLOR_TEXT_SECONDARY)
+                textSize = 11f
+                setPadding(0, dp(2), 0, 0)
+            }
+            chip.addView(topLine)
+            chip.addView(bottomLine)
+            chipsRow.addView(chip)
+        }
+
+        hScroll.addView(chipsRow)
+        formatsContainer.addView(hScroll)
+
+        val chosen = selectedFormat!!
+        val sizeStr = formatSize(chosen.estimatedBytes, chosen.isApproximateSize)
+        downloadBtn.isEnabled = true
+        downloadBtn.alpha = 1f
+        downloadBtn.text = "بدء التحميل · $sizeStr"
+    }
+
+    private fun enqueueDownloadAndDismiss() {
+        val analysis = currentAnalysis ?: return
+        val chosen = selectedFormat ?: return
+
+        val id = "dl_${System.currentTimeMillis()}_${(1000..9999).random()}"
+        val targetDir = "/storage/emulated/0/Download/RASID/${if (selectedMode == "audio") "Audio" else "Videos"}"
+        val ext = chosen.container
+        val safeTitle = analysis.title.replace(Regex("""[\\/:*?"<>|]+"""), "_").take(64).trim().ifBlank { id }
+        val filePath = "$targetDir/$safeTitle.$ext"
+
+        // 1. Persist to shared RasidDownloadStore so MainActivity's Downloads tab stays in sync
+        val itemObj = JSONObject().apply {
+            put("id", id)
+            put("videoId", analysis.videoId)
+            put("title", analysis.title)
+            put("channel", analysis.channel)
+            put("platform", analysis.platform)
+            put("kind", if (selectedMode == "audio") "audio" else "video")
+            put("formatLabel", chosen.label)
+            put("codec", chosen.codec)
+            put("container", ext)
+            if (!chosen.resolution.isNullOrBlank()) put("resolution", chosen.resolution)
+            if (!chosen.bitrate.isNullOrBlank()) put("bitrate", chosen.bitrate)
+            put("status", "queued")
+            put("progress", 0)
+            put("downloadedBytes", 0)
+            put("totalBytes", chosen.estimatedBytes ?: 0L)
+            put("speedBps", 0)
+            put("etaSec", 0)
+            put("filePath", filePath)
+            put("sourceUrl", analysis.cleanUrl)
+            put("durationSec", analysis.durationSec)
+            put("thumbTheme", if (analysis.platform == "instagram") "reel" else "youtube")
+            if (!analysis.thumbnailDataUri.isNullOrBlank()) put("thumbnailUrl", analysis.thumbnailDataUri)
+            put("createdAt", System.currentTimeMillis())
+            put("editorSafe", editorSafeEnabled)
+        }
+        RasidDownloadStore.upsert(applicationContext, itemObj)
+
+        // 2. Start foreground download service with exact winning player_client
+        val reqObj = JSONObject().apply {
+            put("id", id)
+            put("url", analysis.cleanUrl)
+            put("mode", selectedMode)
+            put("formatId", chosen.id)
+            put("editorSafe", editorSafeEnabled)
+            put("targetDirectory", targetDir)
+            put("filePath", filePath)
+            put("title", analysis.title)
+            if (!analysis.playerClient.isNullOrBlank()) put("playerClient", analysis.playerClient)
+        }
+        val svcIntent = Intent(this, RasidDownloadService::class.java).apply {
+            action = RasidDownloadService.ACTION_START
+            putExtra(RasidDownloadService.EXTRA_REQUEST_JSON, reqObj.toString())
+        }
+        ContextCompat.startForegroundService(this, svcIntent)
+
+        // 3. Instant feedback Toast + dismiss so user stays inside YouTube/Instagram
+        val qualityShort = chosen.resolution ?: chosen.bitrate ?: chosen.label
+        Toast.makeText(applicationContext, "بدأ التحميل · $qualityShort", Toast.LENGTH_SHORT).show()
+        finishCleanly()
+    }
+
+    private fun formatSize(bytes: Long?, approx: Boolean): String {
+        if (bytes == null || bytes <= 0L) return "يُحسب أثناء التحميل"
+        val mb = bytes / (1024.0 * 1024.0)
+        val formatted = if (mb >= 1024.0) {
+            String.format(Locale.US, "%.2f GB", mb / 1024.0)
+        } else if (mb >= 1.0) {
+            String.format(Locale.US, "%.1f MB", mb)
+        } else {
+            String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+        }
+        return if (approx) "~$formatted" else formatted
+    }
+
+    private fun formatDuration(sec: Int): String {
+        val h = sec / 3600
+        val m = (sec % 3600) / 60
+        val s = sec % 60
+        return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+        else String.format(Locale.US, "%02d:%02d", m, s)
+    }
+
+    private fun finishCleanly() {
+        sheetDialog?.dismiss()
+        sheetDialog = null
+        finish()
+        overridePendingTransition(0, 0)
+    }
+
+    override fun onDestroy() {
+        activityScope.cancel()
+        sheetDialog?.dismiss()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val COLOR_CARD = 0xFF0E0D0B.toInt()
+        private const val COLOR_CHIP = 0xFF1E1B17.toInt()
+        private const val COLOR_BORDER = 0x38E5BC8A
+        private const val COLOR_ACCENT = 0xFFE5BC8A.toInt()
+        private const val COLOR_ACCENT_INK = 0xFF1A140F.toInt()
+        private const val COLOR_TEXT = 0xFFFAF6F0.toInt()
+        private const val COLOR_TEXT_SECONDARY = 0xB8FAF6F0.toInt()
+        private const val COLOR_TEXT_MUTED = 0x80FAF6F0.toInt()
     }
 }

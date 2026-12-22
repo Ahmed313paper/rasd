@@ -66,15 +66,21 @@ export interface RasidNativePlugin {
 }
 
 interface RawCapacitorRasidPlugin {
-  analyzeUrl(options: { url: string }): Promise<{
+  analyzeUrl(options: { url: string; bypassCache?: boolean }): Promise<{
     sourceUrl: string;
     cleanUrl: string;
+    videoId?: string;
     title?: string;
     channel?: string;
     durationSec?: number;
+    thumbnail?: string;
+    playerClient?: string;
     mediaType?: MediaAnalysis['mediaType'];
     formats?: MediaAnalysis['formats'];
   }>;
+  getNativeDownloads(): Promise<{ itemsJson: string }>;
+  upsertNativeDownload(options: { itemJson: string }): Promise<{ ok: boolean }>;
+  removeNativeDownloads(options: { ids: string[] }): Promise<{ ok: boolean }>;
   startDownload(options: Record<string, unknown>): Promise<{ started: boolean }>;
   pauseDownload(options: { id: string }): Promise<void>;
   resumeDownload(options: { id: string }): Promise<void>;
@@ -314,7 +320,7 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
         const realFormats = Array.isArray(res.formats) ? res.formats : [];
         return {
           id: `an_${Date.now()}`,
-          videoId: sanitized.videoId ?? `url_${Date.now()}`,
+          videoId: res.videoId || sanitized.videoId || `url_${Date.now()}`,
           sourceUrl: sanitized.originalUrl,
           cleanUrl: res.cleanUrl || sanitized.cleanUrl,
           removedTrackers: sanitized.removedTrackers,
@@ -324,6 +330,8 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
           channel: res.channel || sanitized.platform.toUpperCase(),
           durationSec: res.durationSec ?? 0,
           thumbTheme: sanitized.platform === 'instagram' ? 'reel' : 'youtube',
+          thumbnailUrl: res.thumbnail || undefined,
+          playerClient: res.playerClient || undefined,
           formats: realFormats,
           subtitles: [],
           hasLyrics: false,
@@ -399,6 +407,7 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
         sourceUrl: request.analysis.cleanUrl,
         durationSec: request.analysis.durationSec,
         thumbTheme: request.analysis.thumbTheme,
+        thumbnailUrl: request.analysis.thumbnailUrl,
         hasSubtitles: Boolean(request.subtitleLang),
         subtitleFormat:
           request.mode === 'audio' && request.dualWriteLyrics
@@ -412,6 +421,7 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
 
       downloads = [item, ...downloads];
       persist();
+      void CapacitorRasidNative.upsertNativeDownload({ itemJson: JSON.stringify(item) }).catch(() => {});
 
       await CapacitorRasidNative.startDownload({
         id,
@@ -423,6 +433,7 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
         targetDirectory: targetDir,
         filePath,
         title: item.title,
+        playerClient: request.analysis.playerClient ?? '',
       });
 
       return item;
@@ -464,6 +475,7 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
       }
       downloads = downloads.filter((d) => !idSet.has(d.id));
       persist();
+      void CapacitorRasidNative.removeNativeDownloads({ ids }).catch(() => {});
       return { downloads: [...downloads], trash: [...trash] };
     },
 
@@ -504,6 +516,23 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
     },
 
     async getDownloads(): Promise<DownloadItem[]> {
+      try {
+        const res = await CapacitorRasidNative.getNativeDownloads();
+        if (res?.itemsJson) {
+          const nativeItems = JSON.parse(res.itemsJson) as DownloadItem[];
+          if (Array.isArray(nativeItems)) {
+            const byId = new Map<string, DownloadItem>();
+            for (const item of nativeItems) byId.set(item.id, item);
+            for (const item of downloads) {
+              if (!byId.has(item.id)) byId.set(item.id, item);
+            }
+            downloads = Array.from(byId.values()).sort((a, b) => b.createdAt - a.createdAt);
+            persist();
+          }
+        }
+      } catch {
+        // Fallback to cached local list
+      }
       return [...downloads];
     },
 

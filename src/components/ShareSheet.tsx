@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useRasidStore } from '../store/useRasidStore';
 import { convertToCleanLrc, convertToCleanSrt } from '../utils/lyricsCleaner';
+import { formatEstimatedSize } from '../utils/formatMetadata';
 import { buildTargetPath, formatBytes, formatDuration } from '../utils/selectionLogic';
 import { MediaThumb } from './MediaThumb';
 
@@ -226,7 +227,16 @@ export const ShareSheet: React.FC = () => {
 
             {/* Header */}
             <div className="px-5 pb-3.5 flex items-start gap-3 shrink-0">
-              <MediaThumb theme={activeAnalysis.thumbTheme} className="w-[70px] h-[70px]" />
+              {activeAnalysis.thumbnailUrl ? (
+                <img
+                  src={activeAnalysis.thumbnailUrl}
+                  alt={activeAnalysis.title}
+                  className="w-[70px] h-[70px] rounded-2xl object-cover shrink-0"
+                  style={{ border: '1px solid var(--border)' }}
+                />
+              ) : (
+                <MediaThumb theme={activeAnalysis.thumbTheme} className="w-[70px] h-[70px]" />
+              )}
               <div className="flex-1 min-w-0">
                 <h2
                   id="share-sheet-title"
@@ -275,6 +285,28 @@ export const ShareSheet: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {/* Phase 1 Instant Loading Skeleton State */}
+            {activeAnalysis.isLoading && (
+              <div
+                className="mx-5 mb-3 rounded-2xl p-4 space-y-3 shrink-0"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                <div className="flex items-center gap-2.5">
+                  <RefreshCw className="w-4 h-4 animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
+                  <span className="text-[13px] font-bold" style={{ color: 'var(--text)' }}>
+                    {isRTL ? 'جارٍ فحص الجودات المتاحة…' : 'Scanning available qualities…'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="h-14 rounded-xl animate-pulse" style={{ backgroundColor: 'var(--card-hover)' }} />
+                  <div className="h-14 rounded-xl animate-pulse" style={{ backgroundColor: 'var(--card-hover)' }} />
+                </div>
+              </div>
+            )}
 
             {/* Real Runtime Error Card (Zero Silent Fallbacks) */}
             {activeAnalysis.analysisError && (
@@ -568,7 +600,11 @@ export const ShareSheet: React.FC = () => {
                             className="mt-0.5 text-[11px] font-mono-tech tabular-nums"
                             style={{ color: 'var(--text-muted)' }}
                           >
-                            {formatBytes(fmt.estimatedBytes)}
+                            {formatEstimatedSize(
+                              fmt.sizeUnknown ? null : fmt.estimatedBytes,
+                              fmt.isApproximateSize,
+                              settings.language
+                            )}
                           </div>
                         </button>
                       );
@@ -809,6 +845,7 @@ export const ShareSheet: React.FC = () => {
               <button
                 type="button"
                 disabled={
+                  Boolean(activeAnalysis.isLoading) ||
                   Boolean(activeAnalysis.analysisError) ||
                   (mode === 'carousel'
                     ? selectedSlideIds.size === 0
@@ -823,13 +860,28 @@ export const ShareSheet: React.FC = () => {
               >
                 <Download className="w-5 h-5" />
                 <span>
-                  {mode === 'carousel'
+                  {activeAnalysis.isLoading
+                    ? isRTL
+                      ? 'جارٍ التحضير…'
+                      : 'Preparing…'
+                    : mode === 'carousel'
                     ? t.shareSheet.downloadSlides(selectedSlideIds.size)
                     : t.shareSheet.downloadNow}
                 </span>
-                <span dir="ltr" className="text-[12.5px] font-mono-tech tabular-nums opacity-80">
-                  · {formatBytes(totalSelectedBytes)}
-                </span>
+                {!activeAnalysis.isLoading && !activeAnalysis.analysisError && (
+                  <span dir="ltr" className="text-[12.5px] font-mono-tech tabular-nums opacity-80">
+                    ·{' '}
+                    {totalSelectedBytes > 0
+                      ? formatEstimatedSize(
+                          totalSelectedBytes,
+                          activeAnalysis.formats.find((f) => f.id === selectedFormatId)?.isApproximateSize,
+                          settings.language
+                        )
+                      : isRTL
+                      ? 'يُحسب أثناء التحميل'
+                      : 'Calculating'}
+                  </span>
+                )}
               </button>
             </div>
           </motion.div>

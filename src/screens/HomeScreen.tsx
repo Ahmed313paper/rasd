@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
 import {
   ArrowLeft,
   ArrowRight,
@@ -11,12 +12,14 @@ import {
   PlaySquare,
   Search,
   Smartphone,
+  X,
 } from 'lucide-react';
 import { MediaThumb } from '../components/MediaThumb';
 import { RasidLogoMark } from '../components/RasidIcons';
 import { UpdateBanner } from '../components/UpdateBanner';
 import { readClipboardText } from '../native/rasidBridge';
 import { useRasidStore } from '../store/useRasidStore';
+import { extractUrlFromClipboardText } from '../utils/formatMetadata';
 import { sanitizeLink } from '../utils/linkSanitizer';
 import { formatBytes } from '../utils/selectionLogic';
 
@@ -37,6 +40,46 @@ export const HomeScreen: React.FC = () => {
   } = useRasidStore();
 
   const [urlInput, setUrlInput] = useState('');
+  const [detectedClipboardUrl, setDetectedClipboardUrl] = useState<string | null>(null);
+  const lastSeenClipboardRef = useRef<string>('');
+
+  // Subtle onResume clipboard URL detection chip
+  useEffect(() => {
+    let removeStateListener: (() => void) | null = null;
+
+    const checkClipboard = async () => {
+      try {
+        const text = await readClipboardText();
+        const extracted = extractUrlFromClipboardText(text);
+        if (!extracted) return;
+        const sanitized = sanitizeLink(extracted);
+        if (
+          sanitized.isValid &&
+          sanitized.cleanUrl !== lastSeenClipboardRef.current &&
+          sanitized.cleanUrl !== urlInput.trim()
+        ) {
+          lastSeenClipboardRef.current = sanitized.cleanUrl;
+          setDetectedClipboardUrl(sanitized.cleanUrl);
+        }
+      } catch {
+        // ignore clipboard permission errors
+      }
+    };
+
+    if (isNative) {
+      void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) void checkClipboard();
+      })
+        .then((h) => {
+          removeStateListener = () => void h.remove();
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      removeStateListener?.();
+    };
+  }, [isNative, urlInput]);
 
   const liveSanitize = useMemo(() => {
     if (!urlInput.trim()) return null;
@@ -54,10 +97,11 @@ export const HomeScreen: React.FC = () => {
   const handlePaste = async () => {
     try {
       const text = await readClipboardText();
-      if (text && text.trim()) {
-        const trimmed = text.trim();
-        const sanitized = sanitizeLink(trimmed);
-        setUrlInput(sanitized.isValid ? sanitized.cleanUrl : trimmed);
+      const extracted = extractUrlFromClipboardText(text) ?? text?.trim() ?? '';
+      if (extracted) {
+        const sanitized = sanitizeLink(extracted);
+        setUrlInput(sanitized.isValid ? sanitized.cleanUrl : extracted);
+        setDetectedClipboardUrl(null);
         showToast(t.toasts.pasted, 'neutral');
       } else {
         showToast(t.toasts.pasteFailed, 'danger');
@@ -247,6 +291,49 @@ export const HomeScreen: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {/* Subtle Clipboard Auto-Detected URL Chip */}
+          {detectedClipboardUrl && (
+            <div
+              className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[12px]"
+              style={{
+                backgroundColor: 'var(--accent-soft)',
+                border: '1px solid var(--accent)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  const target = detectedClipboardUrl;
+                  setUrlInput(target);
+                  setDetectedClipboardUrl(null);
+                  void analyzeAndOpenSheet(target);
+                }}
+                className="flex-1 min-w-0 flex items-center gap-2 text-start cursor-pointer"
+              >
+                <ClipboardPaste className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+                <span className="font-bold shrink-0" style={{ color: 'var(--accent)' }}>
+                  {isRTL ? 'رصد الرابط المنسوخ؟' : 'Analyze copied link?'}
+                </span>
+                <span
+                  dir="ltr"
+                  className="font-mono-tech text-[11px] truncate"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {detectedClipboardUrl}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDetectedClipboardUrl(null)}
+                className="p-1 rounded-lg cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+                aria-label={t.dialogs.close}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {/* Automatic Link Sanitizer live feedback */}
           {liveSanitize && liveSanitize.isValid && (

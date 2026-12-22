@@ -320,6 +320,7 @@ function patchAndroidManifest() {
             android:exported="true"
             android:launchMode="singleTask"
             android:excludeFromRecents="true"
+            android:noHistory="true"
             android:taskAffinity=""
             android:theme="@style/Theme.Rasid.ShareTranslucent"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode">
@@ -492,7 +493,7 @@ const hasDuplicateJava = fs.existsSync(
 
 console.log('[rasid-patch] Checklist:');
 console.log(`  - Signing config in build.gradle: ${gradleFinal.includes('signingConfigs') && gradleFinal.includes('ANDROID_KEYSTORE_PATH') ? 'OK' : 'MISSING'}`);
-console.log(`  - ACTION_SEND + ShareReceiverActivity (exported=true): ${manifestFinal.includes('android.intent.action.SEND') && manifestFinal.includes('ShareReceiverActivity') ? 'OK' : 'MISSING'}`);
+console.log(`  - ACTION_SEND + ShareReceiverActivity (translucent, excludeFromRecents, noHistory): ${manifestFinal.includes('android.intent.action.SEND') && manifestFinal.includes('ShareReceiverActivity') && manifestFinal.includes('Theme.Rasid.ShareTranslucent') && manifestFinal.includes('android:noHistory="true"') ? 'OK' : 'MISSING'}`);
 console.log(`  - FileProvider + <queries>: ${manifestFinal.includes('FileProvider') && manifestFinal.includes('<queries>') ? 'OK' : 'MISSING'}`);
 console.log(`  - Adaptive icon XML synced & no MainActivity.java: ${fs.existsSync(path.join(androidResDir, 'mipmap-anydpi-v26', 'ic_launcher.xml')) && !hasDuplicateJava ? 'OK' : 'MISSING'}`);
 console.log(`  - youtubedl-android + arm64-v8a: ${gradleFinal.includes('youtubedl-android') && gradleFinal.includes('arm64-v8a') ? 'OK' : 'MISSING'}`);

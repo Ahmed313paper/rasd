@@ -26,12 +26,11 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.yausername.youtubedl_android.YoutubeDL
-import com.yausername.youtubedl_android.YoutubeDLRequest
-import com.yausername.youtubedl_android.mapper.VideoFormat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.io.File
 
 /**
@@ -62,52 +61,16 @@ class RasidNativePlugin : Plugin() {
     @PluginMethod
     fun analyzeUrl(call: PluginCall) {
         val rawUrl = call.getString("url").orEmpty()
-        val cleanUrl = RasidUrlSanitizer.extractAndSanitize(rawUrl)
-        if (cleanUrl == null) {
+        val bypassCache = call.getBoolean("bypassCache") ?: false
+        if (RasidUrlSanitizer.extractAndSanitize(rawUrl) == null) {
             call.reject("Invalid URL")
             return
         }
 
         pluginScope.launch {
-            if (!RasidEngine.ensureInitialized(context.applicationContext)) {
-                val err = RasidEngine.ytDlpInitError ?: "YoutubeDL engine failed to initialize"
-                call.reject(err)
-                return@launch
-            }
-
             try {
-                val request = YoutubeDLRequest(cleanUrl).apply {
-                    addOption("--no-playlist")
-                    if (cleanUrl.contains("youtube.com", ignoreCase = true) ||
-                        cleanUrl.contains("youtu.be", ignoreCase = true)
-                    ) {
-                        addOption("--extractor-args", "youtube:player_client=android,web")
-                    }
-                }
-
-                val info = YoutubeDL.getInstance().getInfo(request)
-                val formatsArray = buildFormatsJson(info.formats)
-                if (formatsArray.length() == 0) {
-                    val msg = RasidEngine.recordErrorMessage(
-                        "analyzeUrl",
-                        "No downloadable formats returned by yt-dlp for $cleanUrl"
-                    )
-                    call.reject(msg)
-                    return@launch
-                }
-
-                val result = JSObject().apply {
-                    put("sourceUrl", rawUrl)
-                    put("cleanUrl", cleanUrl)
-                    put("videoId", info.id ?: "")
-                    put("title", info.title ?: cleanUrl)
-                    put("channel", info.uploader ?: info.extractor ?: "")
-                    put("durationSec", info.duration)
-                    put("thumbnail", info.thumbnail ?: "")
-                    put("mediaType", if (cleanUrl.contains("instagram.com/reel", true)) "reel" else "video")
-                    put("formats", formatsArray)
-                }
-                call.resolve(result)
+                val analyzed = RasidEngine.analyzeMedia(context.applicationContext, rawUrl, bypassCache)
+                call.resolve(analyzed.toJsObject())
             } catch (e: Throwable) {
                 val err = RasidEngine.recordError("analyzeUrl", e)
                 call.reject(err)
@@ -115,97 +78,28 @@ class RasidNativePlugin : Plugin() {
         }
     }
 
-    private fun buildFormatsJson(rawFormats: List<VideoFormat>?): JSArray {
-        val out = JSArray()
-        if (rawFormats.isNullOrEmpty()) return out
-
-        // Estimate best audio size to add to video-only streams
-        val bestAudioBytes = rawFormats
-            .filter { (it.vcodec == null || it.vcodec == "none") && it.acodec != null && it.acodec != "none" }
-            .mapNotNull { formatSizeBytes(it).takeIf { sz -> sz > 0L } }
-            .maxOrNull() ?: 0L
-
-        // 1. Video formats grouped by height (descending), preferring H.264/MP4
-        val videoByHeight = linkedMapOf<Int, VideoFormat>()
-        rawFormats
-            .filter { it.height > 0 && it.vcodec != null && it.vcodec != "none" }
-            .sortedWith(
-                compareByDescending<VideoFormat> { it.height }
-                    .thenByDescending { (it.vcodec ?: "").startsWith("avc1") }
-                    .thenByDescending { it.ext == "mp4" }
-                    .thenByDescending { formatSizeBytes(it) }
-            )
-            .forEach { fmt ->
-                if (!videoByHeight.containsKey(fmt.height)) {
-                    videoByHeight[fmt.height] = fmt
-                }
-            }
-
-        var firstVideo = true
-        for ((height, fmt) in videoByHeight.entries.take(6)) {
-            val isH264 = (fmt.vcodec ?: "").startsWith("avc1") || fmt.ext == "mp4"
-            val rawSize = formatSizeBytes(fmt)
-            val hasAudio = fmt.acodec != null && fmt.acodec != "none"
-            val estBytes = if (rawSize > 0L && !hasAudio) rawSize + bestAudioBytes else rawSize
-            val container = if (fmt.ext == "mkv" || fmt.ext == "webm") "mp4" else (fmt.ext ?: "mp4")
-            val formatSelector = if (hasAudio) {
-                fmt.formatId ?: "best[height<=$height]"
-            } else {
-                "${fmt.formatId}+bestaudio[ext=m4a]/bestvideo[height<=$height]+bestaudio/best[height<=$height]"
-            }
-
-            out.put(JSObject().apply {
-                put("id", formatSelector)
-                put("label", "${height}p ${container.uppercase()}${if (isH264) " (H.264)" else ""}")
-                if (isH264) put("badge", "Editor-Safe")
-                put("kind", "video")
-                put("resolution", "${height}p")
-                put("fps", fmt.fps)
-                put("codec", fmt.vcodec ?: "avc1")
-                put("container", container)
-                put("estimatedBytes", estBytes)
-                put("recommended", firstVideo || height == 1080)
-                put("editorSafeCompatible", isH264)
-            })
-            firstVideo = false
-        }
-
-        // 2. Audio-only formats
-        val audioFormats = rawFormats
-            .filter { (it.vcodec == null || it.vcodec == "none") && it.acodec != null && it.acodec != "none" }
-            .sortedByDescending { it.abr }
-            .distinctBy { it.ext }
-            .take(3)
-
-        var firstAudio = true
-        for (fmt in audioFormats) {
-            val container = when (fmt.ext?.lowercase()) {
-                "m4a" -> "m4a"
-                "opus", "webm" -> "opus"
-                "mp3" -> "mp3"
-                else -> "m4a"
-            }
-            val abrLabel = if (fmt.abr > 0) "${fmt.abr} kbps" else "Best"
-            out.put(JSObject().apply {
-                put("id", fmt.formatId ?: "bestaudio")
-                put("label", "Audio ${container.uppercase()} ($abrLabel)")
-                put("kind", "audio")
-                put("bitrate", abrLabel)
-                put("codec", fmt.acodec ?: "aac")
-                put("container", container)
-                put("estimatedBytes", formatSizeBytes(fmt))
-                put("recommended", firstAudio)
-            })
-            firstAudio = false
-        }
-
-        return out
+    @PluginMethod
+    fun getNativeDownloads(call: PluginCall) {
+        val arr = RasidDownloadStore.getAll(context.applicationContext)
+        call.resolve(JSObject().put("itemsJson", arr.toString()))
     }
 
-    private fun formatSizeBytes(fmt: VideoFormat): Long {
-        if (fmt.fileSize > 0L) return fmt.fileSize
-        if (fmt.fileSizeApproximate > 0L) return fmt.fileSizeApproximate
-        return 0L
+    @PluginMethod
+    fun upsertNativeDownload(call: PluginCall) {
+        val itemJson = call.getString("itemJson") ?: return call.reject("Missing itemJson")
+        try {
+            RasidDownloadStore.upsert(context.applicationContext, JSONObject(itemJson))
+            call.resolve(JSObject().put("ok", true))
+        } catch (e: Exception) {
+            call.reject("Invalid itemJson: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun removeNativeDownloads(call: PluginCall) {
+        val ids = call.getArray("ids")?.toList<String>().orEmpty().toSet()
+        RasidDownloadStore.removeByIds(context.applicationContext, ids)
+        call.resolve(JSObject().put("ok", true))
     }
 
     @PluginMethod
@@ -418,12 +312,16 @@ class RasidNativePlugin : Plugin() {
             try {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 val clip = clipboard?.primaryClip
-                val text = if (clip != null && clip.itemCount > 0) {
+                val rawText = if (clip != null && clip.itemCount > 0) {
                     clip.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
                 } else {
                     null
                 }
-                call.resolve(JSObject().put("text", text))
+                val urlMatch = rawText?.let { Regex("""https?://[^\s<>'"]+""", RegexOption.IGNORE_CASE).find(it)?.value }
+                call.resolve(JSObject().apply {
+                    put("text", urlMatch ?: rawText)
+                    put("rawText", rawText)
+                })
             } catch (e: Exception) {
                 Log.w(RasidEngine.TAG, "readClipboardText failed: ${e.message}")
                 call.resolve(JSObject().put("text", null))

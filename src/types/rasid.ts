@@ -32,6 +32,8 @@ export interface FormatOption {
   codec: string;
   container: 'mp4' | 'mkv' | 'm4a' | 'mp3' | 'opus';
   estimatedBytes: number;
+  sizeUnknown?: boolean;
+  isApproximateSize?: boolean;
   recommended?: boolean;
   editorSafeCompatible?: boolean;
 }
@@ -71,6 +73,9 @@ export interface MediaAnalysis {
   subtitles: SubtitleTrack[];
   slides?: CarouselSlide[];
   hasLyrics: boolean;
+  thumbnailUrl?: string;
+  playerClient?: string;
+  isLoading?: boolean;
   duplicateOfId?: string | null;
   duplicatePath?: string | null;
   analysisError?: string | null;
@@ -98,6 +103,7 @@ export interface DownloadItem {
   sourceUrl: string;
   durationSec: number;
   thumbTheme: MediaAnalysis['thumbTheme'];
+  thumbnailUrl?: string;
   hasSubtitles?: boolean;
   subtitleFormat?: 'SRT' | 'LRC + USLT';
   slideCount?: number;

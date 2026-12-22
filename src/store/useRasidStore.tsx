@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
 import { Keyboard } from '@capacitor/keyboard';
 import { APP_PACKAGE_ID, APP_VERSION } from '../config/release';
 import { getTranslations, type Translations } from '../i18n/translations';
@@ -280,13 +281,28 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setActiveAnalysis(analysis);
     });
 
+    // Re-sync native queue whenever user returns to MainActivity from ShareReceiverActivity
+    let removeAppState: (() => void) | null = null;
+    if (isNative) {
+      void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive && mounted) {
+          void rasidBridge.getDownloads().then((list) => {
+            if (mounted) setDownloads(list);
+          });
+        }
+      }).then((h) => {
+        removeAppState = () => void h.remove();
+      }).catch(() => {});
+    }
+
     return () => {
       mounted = false;
       unsubProgress();
       unsubShare();
+      removeAppState?.();
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
-  }, [settings.ytDlpVersion, showToast]);
+  }, [isNative, settings.ytDlpVersion, showToast]);
 
   // Keep storage stats accurate whenever downloads change count/completed status
   const completedCount = useMemo(
@@ -376,6 +392,25 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         cleanUrl: sanitized.cleanUrl,
         removedCount: sanitized.removedTrackers.length,
         trackers: sanitized.removedTrackers,
+      });
+
+      // Immediately show loading skeleton sheet at 0ms
+      setActiveAnalysis({
+        id: `loading_${Date.now()}`,
+        videoId: sanitized.videoId ?? `url_${Date.now()}`,
+        sourceUrl: sanitized.originalUrl,
+        cleanUrl: sanitized.cleanUrl,
+        removedTrackers: sanitized.removedTrackers,
+        platform: sanitized.platform,
+        mediaType: sanitized.platform === 'instagram' ? 'reel' : 'video',
+        title: sanitized.cleanUrl,
+        channel: sanitized.platform.toUpperCase(),
+        durationSec: 0,
+        thumbTheme: sanitized.platform === 'instagram' ? 'reel' : 'youtube',
+        formats: [],
+        subtitles: [],
+        hasLyrics: false,
+        isLoading: true,
       });
 
       setIsAnalyzing(true);

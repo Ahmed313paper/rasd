@@ -218,16 +218,24 @@ export const DownloadCard = React.memo<DownloadCardProps>(
                 style={{ color: 'var(--text-muted)' }}
               >
                 <span>
-                  {formatBytes(item.downloadedBytes)} / {formatBytes(item.totalBytes)}
+                  {item.totalBytes > 0
+                    ? `${formatBytes(item.downloadedBytes)} / ${formatBytes(item.totalBytes)}`
+                    : item.downloadedBytes > 0
+                    ? formatBytes(item.downloadedBytes)
+                    : '…'}
                 </span>
-                {item.status === 'downloading' && (
+                {item.status === 'downloading' && item.speedBps > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span style={{ color: 'var(--text-secondary)' }}>
                       {formatSpeed(item.speedBps)}
                     </span>
-                    <span aria-hidden="true">·</span>
-                    <span>{formatEta(item.etaSec)}</span>
+                    {item.etaSec > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatEta(item.etaSec)}</span>
+                      </>
+                    )}
                   </>
                 )}
               </div>

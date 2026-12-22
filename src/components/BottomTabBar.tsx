@@ -76,7 +76,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({ hidden }) => {
                 )}
                 {badge !== undefined && badge > 0 && (
                   <span
-                    className="absolute -top-1.5 -end-2.5 min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center text-[9.5px] font-bold leading-none tabular-nums"
+                    className="absolute -top-1 -end-1.5 min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center text-[9.5px] font-bold leading-none tabular-nums"
                     dir="ltr"
                     style={{
                       backgroundColor: isActive ? '#1A140F' : '#E5BC8A',

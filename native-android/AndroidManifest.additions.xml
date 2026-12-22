@@ -29,12 +29,13 @@
     </intent>
 </queries>
 
-<!-- Translucent ShareReceiverActivity (ACTION_SEND -> ?mode=share overlay) -->
+<!-- Translucent ShareReceiverActivity (instant native Kotlin BottomSheet overlay) -->
 <activity
     android:name=".ShareReceiverActivity"
     android:exported="true"
     android:launchMode="singleTask"
     android:excludeFromRecents="true"
+    android:noHistory="true"
     android:taskAffinity=""
     android:theme="@style/Theme.Rasid.ShareTranslucent"
     android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode">

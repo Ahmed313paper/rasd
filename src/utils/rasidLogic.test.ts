@@ -11,6 +11,14 @@ import {
   normalizeVersionString,
   parseSemVer,
 } from './versionCompare';
+import {
+  computeVerticalResolutionTier,
+  estimateFileSizeBytes,
+  extractUrlFromClipboardText,
+  formatEstimatedSize,
+  formatResolutionLabel,
+  parseCodecLabel,
+} from './formatMetadata';
 
 test('linkSanitizer removes YouTube and Instagram tracking params while preserving video id', () => {
   const yt = sanitizeLink('https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abc123&utm_source=share&feature=youtu.be');
@@ -170,4 +178,50 @@ test('versionCompare parses rasd/rasid/v tags, compares SemVer numerically, and 
   );
   assert.equal(fallback.isDirectApk, false);
   assert.equal(fallback.url, 'https://github.com/Ahmed313paper/rasd/releases/tag/rasd-v1.1');
+});
+
+test('formatMetadata normalizes vertical resolutions, real codec labels, 3-tier size estimation, and clipboard URL extraction', () => {
+  // Vertical resolution normalization
+  assert.equal(computeVerticalResolutionTier(1080, 1920), 1080);
+  assert.equal(formatResolutionLabel(1080, 1920), '1080p');
+  assert.equal(formatResolutionLabel(720, 1280), '720p');
+  assert.equal(formatResolutionLabel(540, 960), '540p');
+  assert.equal(formatResolutionLabel(1920, 1080), '1080p');
+  assert.equal(formatResolutionLabel(0, 720), '720p');
+
+  // Real codec label parsing
+  assert.equal(parseCodecLabel('vp09.00.40.08'), 'VP9');
+  assert.equal(parseCodecLabel('avc1.640028'), 'H.264');
+  assert.equal(parseCodecLabel('av01.0.08M.08'), 'AV1');
+  assert.equal(parseCodecLabel('hev1.1.6.L120.90'), 'HEVC');
+
+  // 3-tier size estimation (never returns 0 MB)
+  const tier1 = estimateFileSizeBytes({ fileSize: 10 * 1024 * 1024, audioBytes: 2 * 1024 * 1024 });
+  assert.equal(tier1.isApproximate, false);
+  assert.equal(formatEstimatedSize(tier1.bytes, tier1.isApproximate, 'ar'), '12.0 MB');
+
+  const tier2 = estimateFileSizeBytes({ fileSizeApprox: 14.2 * 1024 * 1024 });
+  assert.equal(tier2.isApproximate, true);
+  assert.equal(formatEstimatedSize(tier2.bytes, tier2.isApproximate, 'ar'), '~14.2 MB');
+
+  const tier3 = estimateFileSizeBytes({ tbrKbps: 2000, durationSec: 60 });
+  assert.equal(tier3.isApproximate, true);
+  assert.equal(tier3.bytes, 15_000_000);
+  assert.equal(formatEstimatedSize(tier3.bytes, tier3.isApproximate, 'ar'), '~14.3 MB');
+
+  const tier4 = estimateFileSizeBytes({});
+  assert.equal(tier4.bytes, null);
+  assert.equal(formatEstimatedSize(tier4.bytes, tier4.isApproximate, 'ar'), 'يُحسب أثناء التحميل');
+  assert.equal(formatEstimatedSize(0, false, 'en'), 'Calculating during download');
+
+  // Clipboard URL extraction from Arabic & English share snippets
+  assert.equal(
+    extractUrlFromClipboardText('شاهد هذا الفيديو الرائع https://youtu.be/RIHM54J6HgM?si=abc123 الآن!'),
+    'https://youtu.be/RIHM54J6HgM?si=abc123'
+  );
+  assert.equal(
+    extractUrlFromClipboardText('Check out this reel: https://www.instagram.com/reel/ABC123/?igsh=xyz.'),
+    'https://www.instagram.com/reel/ABC123/?igsh=xyz'
+  );
+  assert.equal(extractUrlFromClipboardText('لا يوجد رابط هنا'), null);
 });
