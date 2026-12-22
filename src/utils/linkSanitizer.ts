@@ -203,3 +203,32 @@ export function sanitizeLink(rawInput: string): SanitizedLinkResult {
     videoId,
   };
 }
+
+/**
+ * Normalizes YouTube Shorts / youtu.be / mobile Shorts URLs into canonical watch?v=<ID>.
+ */
+export function normalizeYouTubeWatchUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl.trim());
+    const host = u.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
+    if (host === 'youtu.be') {
+      const id = u.pathname.split('/').filter(Boolean)[0];
+      if (id && /^[A-Za-z0-9_-]{11}$/.test(id)) {
+        return `https://www.youtube.com/watch?v=${id}`;
+      }
+    }
+    if (host.endsWith('youtube.com')) {
+      const v = u.searchParams.get('v');
+      if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) {
+        return `https://www.youtube.com/watch?v=${v}`;
+      }
+      const parts = u.pathname.split('/').filter(Boolean);
+      if ((parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') && parts[1] && /^[A-Za-z0-9_-]{11}$/.test(parts[1])) {
+        return `https://www.youtube.com/watch?v=${parts[1]}`;
+      }
+    }
+  } catch {
+    // keep rawUrl if not parseable
+  }
+  return rawUrl;
+}

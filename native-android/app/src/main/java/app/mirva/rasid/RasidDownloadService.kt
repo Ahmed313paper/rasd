@@ -73,6 +73,7 @@ class RasidDownloadService : Service() {
     private val muxingIds = ConcurrentHashMap.newKeySet<String>()
     private val savedRequests = ConcurrentHashMap<String, JSONObject>()
     private val activeHttpCalls = ConcurrentHashMap<String, CopyOnWriteArrayList<Call>>()
+    private val activeMuxProcesses = ConcurrentHashMap<String, Process>()
     private val taskThumbnails = ConcurrentHashMap<String, Bitmap>()
     private val taskThumbDataUris = ConcurrentHashMap<String, String>()
     private val lastNotifMs = ConcurrentHashMap<String, Long>()
@@ -205,8 +206,15 @@ class RasidDownloadService : Service() {
                     muxingIds.remove(id)
                     savedRequests.remove(id)
                     cancelHttpCalls(id)
+                    activeMuxProcesses.remove(id)?.let { proc ->
+                        try {
+                            proc.destroyForcibly()
+                        } catch (_: Throwable) {
+                        }
+                    }
                     YoutubeDL.getInstance().destroyProcessById(id)
                     cleanupChunkDir(id)
+                    cleanupMuxDir(id)
                     cancelNotification(taskNotificationId(id))
                     RasidDownloadStore.removeByIds(applicationContext, setOf(id))
                 }
@@ -293,9 +301,9 @@ class RasidDownloadService : Service() {
                         for (attempt in 1..2) {
                             try {
                                 if (curAudioUrl.isNotBlank() && mode != "audio") {
-                                    downloadAdaptiveAndMux(id, title, platform, curVideoUrl, curAudioUrl, finalFile)
+                                    downloadAdaptiveAndMux(id, title, platform, extractor, curVideoUrl, curAudioUrl, finalFile)
                                 } else {
-                                    downloadDirectSingle(id, title, platform, curVideoUrl, finalFile)
+                                    downloadDirectSingle(id, title, platform, extractor, curVideoUrl, finalFile)
                                 }
                                 return@withPermit
                             } catch (muxErr: MuxException) {
@@ -334,7 +342,12 @@ class RasidDownloadService : Service() {
                     val outputTemplate = File(resolvedDir, "$safeBase.%(ext)s").absolutePath
                     val cookieFile = RasidEngine.findCookieFile(applicationContext, platform)
 
-                    val dlRequest = YoutubeDLRequest(url).apply {
+                    val normalizedUrl = if (RasidEngine.isYouTubeUrl(url)) {
+                        YouTubeDirectExtractor.normalizeWatchUrl(url)
+                    } else {
+                        url
+                    }
+                    val dlRequest = YoutubeDLRequest(normalizedUrl).apply {
                         addOption("--continue")
                         addOption("--no-playlist")
                         addOption("--newline")
@@ -528,6 +541,7 @@ class RasidDownloadService : Service() {
         id: String,
         title: String,
         platform: String,
+        extractor: String,
         streamUrl: String,
         finalFile: File
     ) {
@@ -537,6 +551,7 @@ class RasidDownloadService : Service() {
             streamTag = "single",
             title = title,
             platform = platform,
+            extractor = extractor,
             streamUrl = streamUrl,
             destPartFile = partFile,
             overallOffsetBytes = 0L,
@@ -561,6 +576,7 @@ class RasidDownloadService : Service() {
         id: String,
         title: String,
         platform: String,
+        extractor: String,
         videoUrl: String,
         audioUrl: String,
         finalFile: File
@@ -571,8 +587,8 @@ class RasidDownloadService : Service() {
 
         try {
             // Probe both stream totals upfront so downloaded / total / % are 100% consistent
-            val probedVideo = probeRangeTotalBytes(id, platform, videoUrl)
-            val probedAudio = probeRangeTotalBytes(id, platform, audioUrl)
+            val probedVideo = probeStreamTotalBytes(id, platform, videoUrl)
+            val probedAudio = probeStreamTotalBytes(id, platform, audioUrl)
             val combinedTotal = if (probedVideo > 0L && probedAudio > 0L) probedVideo + probedAudio else 0L
 
             // Resume-aware: if videoTmp already matches probedVideo from an earlier attempt, skip re-downloading it
@@ -582,6 +598,7 @@ class RasidDownloadService : Service() {
                     streamTag = "video",
                     title = title,
                     platform = platform,
+                    extractor = extractor,
                     streamUrl = videoUrl,
                     destPartFile = videoTmp,
                     overallOffsetBytes = 0L,
@@ -606,6 +623,7 @@ class RasidDownloadService : Service() {
                     streamTag = "audio",
                     title = title,
                     platform = platform,
+                    extractor = extractor,
                     streamUrl = audioUrl,
                     destPartFile = audioTmp,
                     overallOffsetBytes = videoDoneBytes,
@@ -624,7 +642,8 @@ class RasidDownloadService : Service() {
             val totalMuxBytes = videoTmp.length() + audioTmp.length()
             emitProgressAsync(id, "muxing", 99.0, totalMuxBytes, totalMuxBytes, 0L, 0L, null, null)
 
-            muxVideoAndAudio(videoTmp, audioTmp, finalFile)
+            muxVideoAndAudio(id, videoTmp, audioTmp, finalFile)
+            if (!activeIds.contains(id)) return
 
             val finalBytes = finalFile.length()
             MediaScannerConnection.scanFile(applicationContext, arrayOf(finalFile.absolutePath), null, null)
@@ -642,23 +661,48 @@ class RasidDownloadService : Service() {
         }
     }
 
+    private fun isYouTubeCdnUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("googlevideo.com/")
+    }
+
+    private fun appendYouTubeRangeParam(url: String, start: Long, end: Long): String {
+        val stripped = url.replace(Regex("([?&])range=[^&]*&?"), "$1").trimEnd('&', '?')
+        val sep = if (stripped.contains("?")) "&" else "?"
+        return "$stripped${sep}range=$start-$end"
+    }
+
+    private fun extractYouTubeClen(url: String): Long {
+        val m = Regex("[?&]clen=(\\d+)").find(url) ?: return -1L
+        return m.groupValues[1].toLongOrNull() ?: -1L
+    }
+
     /**
-     * Probes Range support (`Range: bytes=0-0`) and uses 4 parallel 2 MB Range workers
-     * when totalBytes > 1 MB; falls back seamlessly to single-stream 128 KB buffered I/O.
+     * Probes total length & uses 4 parallel 2 MB Range workers when totalBytes > 1 MB:
+     * - For YouTube googlevideo.com URLs: uses native `&range=start-end` query slicing (bypasses single-stream throttle!)
+     * - For other CDNs: uses standard HTTP `Range: bytes=start-end` header
+     * Logs `[DL-MODE]` to diagnostics so on-device chunking engagement is always verifiable.
      */
     private suspend fun downloadStreamOptimized(
         id: String,
         streamTag: String,
         title: String,
         platform: String,
+        extractor: String,
         streamUrl: String,
         destPartFile: File,
         overallOffsetBytes: Long,
         overallTotalBytes: Long,
         knownStreamTotal: Long
     ) {
-        val probeTotal = if (knownStreamTotal > 0L) knownStreamTotal else probeRangeTotalBytes(id, platform, streamUrl)
+        val isYtCdn = isYouTubeCdnUrl(streamUrl)
+        val hasNParam = streamUrl.contains("&n=") || streamUrl.contains("?n=")
+        val probeTotal = if (knownStreamTotal > 0L) knownStreamTotal else probeStreamTotalBytes(id, platform, streamUrl)
         if (probeTotal > PARALLEL_MIN_BYTES) {
+            val rangeMode = if (isYtCdn) "yt-query" else "http-header"
+            val modeLine = "[DL-MODE] client=$extractor | ranged=$rangeMode | workers=$PARALLEL_WORKERS | nParam=$hasNParam"
+            Log.i(RasidEngine.TAG, "[$id] $modeLine")
+            RasidEngine.recordDiagnosticOp(modeLine)
             try {
                 downloadParallelRange(
                     id = id,
@@ -666,6 +710,7 @@ class RasidDownloadService : Service() {
                     title = title,
                     platform = platform,
                     streamUrl = streamUrl,
+                    useYouTubeQueryRange = isYtCdn,
                     totalBytes = probeTotal,
                     destPartFile = destPartFile,
                     overallOffsetBytes = overallOffsetBytes,
@@ -674,9 +719,12 @@ class RasidDownloadService : Service() {
                 return
             } catch (e: Throwable) {
                 if (!activeIds.contains(id)) return
-                Log.w(RasidEngine.TAG, "[$id] Parallel Range failed (${e.message}), falling back to single stream")
+                Log.w(RasidEngine.TAG, "[$id] Parallel Range ($rangeMode) failed (${e.message}), falling back to single stream")
             }
         }
+        val singleLine = "[DL-MODE] client=$extractor | ranged=single | workers=1 | nParam=$hasNParam"
+        Log.i(RasidEngine.TAG, "[$id] $singleLine")
+        RasidEngine.recordDiagnosticOp(singleLine)
         streamUrlSingle(
             id = id,
             title = title,
@@ -688,7 +736,11 @@ class RasidDownloadService : Service() {
         )
     }
 
-    private fun probeRangeTotalBytes(id: String, platform: String, streamUrl: String): Long {
+    private fun probeStreamTotalBytes(id: String, platform: String, streamUrl: String): Long {
+        if (isYouTubeCdnUrl(streamUrl)) {
+            val clen = extractYouTubeClen(streamUrl)
+            if (clen > 0L) return clen
+        }
         return try {
             val req = buildStreamRequest(platform, streamUrl)
                 .header("Range", "bytes=0-0")
@@ -696,14 +748,15 @@ class RasidDownloadService : Service() {
             val call = okHttpClient.newCall(req)
             registerHttpCall(id, call)
             call.execute().use { resp ->
-                if (resp.code != 206) return -1L
-                val cr = resp.header("Content-Range").orEmpty()
-                val slash = cr.lastIndexOf('/')
-                if (slash > 0 && slash < cr.length - 1) {
-                    cr.substring(slash + 1).trim().toLongOrNull() ?: -1L
-                } else {
-                    -1L
+                if (resp.code == 206) {
+                    val cr = resp.header("Content-Range").orEmpty()
+                    val slash = cr.lastIndexOf('/')
+                    if (slash > 0 && slash < cr.length - 1) {
+                        val parsed = cr.substring(slash + 1).trim().toLongOrNull() ?: -1L
+                        if (parsed > 0L) return parsed
+                    }
                 }
+                resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
             }
         } catch (_: Throwable) {
             -1L
@@ -718,6 +771,7 @@ class RasidDownloadService : Service() {
         title: String,
         platform: String,
         streamUrl: String,
+        useYouTubeQueryRange: Boolean,
         totalBytes: Long,
         destPartFile: File,
         overallOffsetBytes: Long,
@@ -791,7 +845,7 @@ class RasidDownloadService : Service() {
                     val buf = ByteArray(IO_BUFFER_BYTES)
                     while (activeIds.contains(id)) {
                         val chunk = queue.poll() ?: break
-                        downloadSingleChunkWithRetry(id, platform, streamUrl, chunk, chunkDir, buf, downloadedAtomic)
+                        downloadSingleChunkWithRetry(id, platform, streamUrl, useYouTubeQueryRange, chunk, chunkDir, buf, downloadedAtomic)
                     }
                 }
             }
@@ -830,6 +884,7 @@ class RasidDownloadService : Service() {
         id: String,
         platform: String,
         streamUrl: String,
+        useYouTubeQueryRange: Boolean,
         chunk: RangeChunk,
         chunkDir: File,
         buf: ByteArray,
@@ -843,9 +898,14 @@ class RasidDownloadService : Service() {
             if (!activeIds.contains(id)) return
             var writtenThisAttempt = 0L
             try {
-                val req = buildStreamRequest(platform, streamUrl)
-                    .header("Range", "bytes=${chunk.start}-${chunk.end}")
-                    .build()
+                val req = if (useYouTubeQueryRange) {
+                    val rangedUrl = appendYouTubeRangeParam(streamUrl, chunk.start, chunk.end)
+                    buildStreamRequest(platform, rangedUrl).build()
+                } else {
+                    buildStreamRequest(platform, streamUrl)
+                        .header("Range", "bytes=${chunk.start}-${chunk.end}")
+                        .build()
+                }
                 val call = okHttpClient.newCall(req)
                 registerHttpCall(id, call)
                 call.execute().use { resp ->
@@ -999,35 +1059,51 @@ class RasidDownloadService : Service() {
         root.listFiles()?.filter { it.name.startsWith("${id}_") }?.forEach { it.deleteRecursively() }
     }
 
+    private fun cleanupMuxDir(id: String) {
+        val root = File(cacheDir, "rasid_mux")
+        root.listFiles()?.filter { it.name.startsWith("${id}_") }?.forEach { it.delete() }
+    }
+
     /**
-     * Muxes adaptive video + audio into a single MP4:
-     * 1. Primary: Android native MediaMuxer + MediaExtractor (zero SELinux exec issues, instant C++ muxing for MP4+M4A).
-     * 2. Fallback: Bundled youtubedl-android FFmpeg binary (for non-MP4 codecs like Opus/WebM).
+     * Fast stream-copy muxer (zero software re-encoding by default; finishes in ~1-3s):
+     * 1. Primary: Android native MediaMuxer + MediaExtractor (cancelable via activeIds).
+     * 2. Fallback: Bundled FFmpeg `-nostdin -y -i v -i a -c copy -movflags +faststart out.mp4`
+     *    (stdin closed immediately + tracked in activeMuxProcesses for instant cancel).
      * Never falls back to yt-dlp — throws MuxException with exact diagnostics if both fail.
      */
-    private fun muxVideoAndAudio(videoFile: File, audioFile: File, outputFile: File) {
+    private fun muxVideoAndAudio(id: String, videoFile: File, audioFile: File, outputFile: File) {
+        val muxStartMs = System.currentTimeMillis()
         var mediaMuxerErr: String? = null
         try {
-            muxWithAndroidMediaMuxer(videoFile, audioFile, outputFile)
+            muxWithAndroidMediaMuxer(id, videoFile, audioFile, outputFile)
+            if (!activeIds.contains(id)) {
+                if (outputFile.exists()) outputFile.delete()
+                return
+            }
             if (outputFile.exists() && outputFile.length() > 0L) {
-                Log.i(RasidEngine.TAG, "Muxed cleanly via Android MediaMuxer (${outputFile.length()} bytes)")
+                val durMs = System.currentTimeMillis() - muxStartMs
+                Log.i(RasidEngine.TAG, "[$id] Muxed cleanly via Android MediaMuxer in ${durMs}ms (${outputFile.length()} bytes)")
                 return
             }
             mediaMuxerErr = "output file empty"
         } catch (e: Throwable) {
+            if (!activeIds.contains(id)) return
             mediaMuxerErr = "${e.javaClass.simpleName}: ${e.message}"
-            Log.w(RasidEngine.TAG, "Android MediaMuxer failed ($mediaMuxerErr) -> trying bundled FFmpeg")
+            Log.w(RasidEngine.TAG, "[$id] Android MediaMuxer failed ($mediaMuxerErr) -> trying bundled FFmpeg -c copy")
             if (outputFile.exists()) outputFile.delete()
         }
 
         try {
-            runBundledFfmpegMux(videoFile, audioFile, outputFile)
+            runBundledFfmpegMux(id, videoFile, audioFile, outputFile)
+            val durMs = System.currentTimeMillis() - muxStartMs
+            Log.i(RasidEngine.TAG, "[$id] Muxed cleanly via FFmpeg -c copy in ${durMs}ms (${outputFile.length()} bytes)")
         } catch (ffErr: Throwable) {
+            if (!activeIds.contains(id)) return
             throw MuxException("[MUX] MediaMuxer($mediaMuxerErr) | FFmpeg(${ffErr.message})")
         }
     }
 
-    private fun muxWithAndroidMediaMuxer(videoFile: File, audioFile: File, outputFile: File) {
+    private fun muxWithAndroidMediaMuxer(id: String, videoFile: File, audioFile: File, outputFile: File) {
         val videoExtractor = MediaExtractor()
         val audioExtractor = MediaExtractor()
         var muxer: MediaMuxer? = null
@@ -1077,7 +1153,7 @@ class RasidDownloadService : Service() {
             val buffer = ByteBuffer.allocate(1024 * 1024)
             val bufferInfo = MediaCodec.BufferInfo()
 
-            while (true) {
+            while (activeIds.contains(id)) {
                 bufferInfo.offset = 0
                 bufferInfo.size = videoExtractor.readSampleData(buffer, 0)
                 if (bufferInfo.size < 0) break
@@ -1087,7 +1163,7 @@ class RasidDownloadService : Service() {
                 videoExtractor.advance()
             }
 
-            while (true) {
+            while (activeIds.contains(id)) {
                 bufferInfo.offset = 0
                 bufferInfo.size = audioExtractor.readSampleData(buffer, 0)
                 if (bufferInfo.size < 0) break
@@ -1097,7 +1173,9 @@ class RasidDownloadService : Service() {
                 audioExtractor.advance()
             }
 
-            muxer.stop()
+            if (activeIds.contains(id)) {
+                muxer.stop()
+            }
         } finally {
             try {
                 muxer?.release()
@@ -1114,7 +1192,7 @@ class RasidDownloadService : Service() {
         }
     }
 
-    private fun runBundledFfmpegMux(videoFile: File, audioFile: File, outputFile: File) {
+    private fun runBundledFfmpegMux(id: String, videoFile: File, audioFile: File, outputFile: File) {
         RasidEngine.ensureInitialized(applicationContext)
         val searchRoots = listOf(
             File(noBackupFilesDir, "youtubedl-android/packages/ffmpeg"),
@@ -1141,6 +1219,7 @@ class RasidDownloadService : Service() {
 
         val pb = ProcessBuilder(
             ffmpegBin.absolutePath,
+            "-nostdin",
             "-y",
             "-i", videoFile.absolutePath,
             "-i", audioFile.absolutePath,
@@ -1151,12 +1230,25 @@ class RasidDownloadService : Service() {
 
         pb.environment()["LD_LIBRARY_PATH"] = ldPath
         val proc = pb.start()
-        val logOut = proc.inputStream.bufferedReader().use { it.readText() }
-        val exitCode = proc.waitFor()
-        if (exitCode != 0 || !outputFile.exists() || outputFile.length() == 0L) {
-            val tail = logOut.lines().filter { it.isNotBlank() }.takeLast(3).joinToString(" | ")
-                .ifBlank { "exitCode=$exitCode" }
-            throw IllegalStateException("rc=$exitCode: $tail")
+        activeMuxProcesses[id] = proc
+        try {
+            try {
+                proc.outputStream.close()
+            } catch (_: Throwable) {
+            }
+            val logOut = proc.inputStream.bufferedReader().use { it.readText() }
+            val exitCode = proc.waitFor()
+            if (!activeIds.contains(id)) {
+                if (outputFile.exists()) outputFile.delete()
+                return
+            }
+            if (exitCode != 0 || !outputFile.exists() || outputFile.length() == 0L) {
+                val tail = logOut.lines().filter { it.isNotBlank() }.takeLast(3).joinToString(" | ")
+                    .ifBlank { "exitCode=$exitCode" }
+                throw IllegalStateException("rc=$exitCode: $tail")
+            }
+        } finally {
+            activeMuxProcesses.remove(id)
         }
     }
 
@@ -1462,7 +1554,7 @@ class RasidDownloadService : Service() {
         const val CHANNEL_ID = "rasid_downloads"
         const val NOTIFICATION_ID = 7001
 
-        private const val MAX_CONCURRENT_DOWNLOADS = 2
+        private const val MAX_CONCURRENT_DOWNLOADS = 1
         private const val PARALLEL_WORKERS = 4
         private const val CHUNK_SIZE_BYTES = 2L * 1024 * 1024 // 2 MB
         private const val PARALLEL_MIN_BYTES = 1L * 1024 * 1024 // 1 MB

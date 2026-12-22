@@ -139,6 +139,10 @@ object RasidEngine {
     var lastOperation: String? = null
         private set
 
+    fun recordDiagnosticOp(info: String) {
+        lastOperation = info
+    }
+
     fun ensureInitializedAsync(context: Context) {
         val appCtx = context.applicationContext
         bgScope.launch { ensureInitialized(appCtx) }
@@ -242,31 +246,43 @@ object RasidEngine {
                 return igOutcome.media
             }
             layer1Diag = igOutcome.diagnostic
+
+            // Tier 1.5: Offscreen Headless WebView fallback when OkHttp got HTTP 200 without inline video_url
+            if (igOutcome.diagnostic.contains("HTTP 200") && igOutcome.diagnostic.contains("no_video_url")) {
+                val wvOutcome = InstagramWebViewExtractor.tryExtractWithDiag(context, rawUrl, cleanUrl)
+                if (wvOutcome.media != null) {
+                    analysisCache[cleanUrl] = wvOutcome.media
+                    return wvOutcome.media
+                }
+                layer1Diag = "${igOutcome.diagnostic} | ${wvOutcome.diagnostic}"
+            }
         }
 
-        // Layer 1B: Fast No-Login YouTube Extractor via NewPipeExtractor (zero Python startup)
+        // Layer 1B: Fast No-Login YouTube Extractor via NewPipeExtractor (canonical watch?v= URL for Shorts too)
         if (isYouTubeUrl(cleanUrl)) {
-            val ytNewPipe = YouTubeDirectExtractor.tryExtract(rawUrl, cleanUrl)
+            val canonicalYtUrl = YouTubeDirectExtractor.normalizeWatchUrl(cleanUrl)
+            val (ytNewPipe, npDiag) = YouTubeDirectExtractor.tryExtractWithDiag(rawUrl, canonicalYtUrl)
             if (ytNewPipe != null) {
                 analysisCache[cleanUrl] = ytNewPipe
                 return ytNewPipe
             }
 
-            // Layer 1C: Direct InnerTube HTTP fallback
-            when (val fast = FastMetadataExtractor.tryFastExtract(context, rawUrl, cleanUrl)) {
+            // Layer 1C: Direct InnerTube HTTP cascade (ANDROID_VR -> IOS -> TVHTML5_SIMPLY_EMBEDDED_PLAYER -> ANDROID)
+            when (val fast = FastMetadataExtractor.tryFastExtract(context, rawUrl, canonicalYtUrl)) {
                 is FastExtractResult.Success -> {
                     val tagged = fast.media.copy(extractor = "innertube")
                     analysisCache[cleanUrl] = tagged
                     return tagged
                 }
                 is FastExtractResult.LoginRequired -> {
-                    // Only skip Layer 2 if no local YouTube cookies are saved
+                    layer1Diag = "$npDiag | [L1-InnerTube] ${fast.reason}"
                     if (findCookieFile(context, "youtube") == null) {
-                        throw IllegalStateException("ERROR: [${fast.platform}] ${fast.reason}")
+                        throw IllegalStateException("$layer1Diag")
                     }
                 }
                 is FastExtractResult.Fallback -> {
-                    Log.d(TAG, "Layer 1 YouTube fallback -> Layer 2 yt-dlp: ${fast.reason}")
+                    layer1Diag = "$npDiag | [L1-InnerTube] ${fast.reason}"
+                    Log.d(TAG, "Layer 1 YouTube fallback -> Layer 2 yt-dlp: $layer1Diag")
                 }
             }
         }
@@ -278,8 +294,9 @@ object RasidEngine {
 
         val cookieFile = findCookieFile(context, platform)
         val combinedClient = if (isYouTubeUrl(cleanUrl)) "android_vr,android,ios" else null
+        val ytDlpTargetUrl = if (isYouTubeUrl(cleanUrl)) YouTubeDirectExtractor.normalizeWatchUrl(cleanUrl) else cleanUrl
 
-        val request = YoutubeDLRequest(cleanUrl).apply {
+        val request = YoutubeDLRequest(ytDlpTargetUrl).apply {
             addOption("--skip-download")
             addOption("--no-playlist")
             addOption("--no-warnings")

@@ -45,6 +45,7 @@ object FastMetadataExtractor {
         val clients = listOf(
             Triple("android_vr", "ANDROID_VR", "1.60.19"),
             Triple("ios", "IOS", "19.45.4"),
+            Triple("tv_embedded", "TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0"),
             Triple("android", "ANDROID", "19.44.38")
         )
 
@@ -81,6 +82,7 @@ object FastMetadataExtractor {
                     ?.ifBlank {
                         playability.optJSONArray("messages")?.optString(0).orEmpty()
                     }
+                    ?.replace("روبوت دردشة", "روبوتاً")
                     .orEmpty()
 
                 if (status.equals("LOGIN_REQUIRED", ignoreCase = true) ||

@@ -113,3 +113,46 @@ export function extractUrlFromClipboardText(raw: string | null | undefined): str
   if (!match) return null;
   return match[0].replace(/[),.;!؟]+$/, '');
 }
+
+export interface FfmpegMuxOptions {
+  videoPath: string;
+  audioPath: string;
+  outputPath: string;
+  videoCodec?: string;
+  audioCodec?: string;
+  editorSafeTranscode?: boolean;
+}
+
+/**
+ * Builds fast stream-copy FFmpeg mux arguments (`-c copy -movflags +faststart`) by default.
+ * Only enables ultrafast software transcoding when `editorSafeTranscode` is explicitly ON
+ * and the input stream is not already H.264 / AAC.
+ */
+export function buildFfmpegMuxArgs(opts: FfmpegMuxOptions): string[] {
+  const base = ['-nostdin', '-y', '-i', opts.videoPath, '-i', opts.audioPath];
+  if (!opts.editorSafeTranscode) {
+    return [...base, '-c', 'copy', '-movflags', '+faststart', opts.outputPath];
+  }
+  const vCodec = (opts.videoCodec ?? '').toUpperCase();
+  const aCodec = (opts.audioCodec ?? '').toUpperCase();
+  const vAlreadyH264 = vCodec === 'H.264' || vCodec.startsWith('AVC');
+  const aAlreadyAac = aCodec === 'AAC' || aCodec.startsWith('MP4A');
+
+  if (vAlreadyH264 && aAlreadyAac) {
+    return [...base, '-c', 'copy', '-movflags', '+faststart', opts.outputPath];
+  }
+
+  const args = [...base];
+  if (vAlreadyH264) {
+    args.push('-c:v', 'copy');
+  } else {
+    args.push('-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '0');
+  }
+  if (aAlreadyAac) {
+    args.push('-c:a', 'copy');
+  } else {
+    args.push('-c:a', 'aac', '-b:a', '192k');
+  }
+  args.push('-movflags', '+faststart', opts.outputPath);
+  return args;
+}

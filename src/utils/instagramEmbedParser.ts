@@ -37,13 +37,22 @@ export function parseInstagramEmbedHtml(html: string): InstagramEmbedParseResult
     return { status: 'not_found', slides: [] };
   }
 
-  const lower = html.toLowerCase();
+  // Normalize multi-level escaped JSON (\" -> ", \\/ -> /) so stringified JSON payloads match cleanly
+  const norm = html
+    .replace(/\\"/g, '"')
+    .replace(/\\\\\//g, '/')
+    .replace(/\\\//g, '/');
+
+  const lower = norm.toLowerCase();
   const hasMediaHint =
-    html.includes('video_url') ||
-    html.includes('<video') ||
-    html.includes('og:video') ||
-    html.includes('edge_sidecar_to_children') ||
-    html.includes('display_url');
+    norm.includes('video_url') ||
+    norm.includes('video_versions') ||
+    norm.includes('playback_url') ||
+    norm.includes('<video') ||
+    norm.includes('og:video') ||
+    norm.includes('edge_sidecar_to_children') ||
+    norm.includes('carousel_media') ||
+    norm.includes('display_url');
 
   if (
     !hasMediaHint &&
@@ -57,8 +66,8 @@ export function parseInstagramEmbedHtml(html: string): InstagramEmbedParseResult
 
   // Extract caption/title
   const captionMatch =
-    html.match(/"edge_media_to_caption"\s*:\s*\{\s*"edges"\s*:\s*\[\s*\{\s*"node"\s*:\s*\{\s*"text"\s*:\s*"([^"]+)"/) ??
-    html.match(/class="Caption"[^>]*>([\s\S]*?)<\/div>/i);
+    norm.match(/"edge_media_to_caption"\s*:\s*\{\s*"edges"\s*:\s*\[\s*\{\s*"node"\s*:\s*\{\s*"text"\s*:\s*"([^"]+)"/) ??
+    norm.match(/class="Caption"[^>]*>([\s\S]*?)<\/div>/i);
   const rawCaption = captionMatch?.[1]
     ? captionMatch[1]
         .replace(/<[^>]+>/g, ' ')
@@ -70,34 +79,40 @@ export function parseInstagramEmbedHtml(html: string): InstagramEmbedParseResult
     : '';
 
   const authorMatch =
-    html.match(/"username"\s*:\s*"([^"]+)"/) ??
-    html.match(/class="UsernameText"[^>]*>([^<]+)</i);
+    norm.match(/"username"\s*:\s*"([^"]+)"/) ??
+    norm.match(/class="UsernameText"[^>]*>([^<]+)</i);
   const author = authorMatch?.[1]?.trim();
 
   // Dimensions
-  const widthMatch = html.match(/"dimensions"\s*:\s*\{\s*"height"\s*:\s*(\d+)\s*,\s*"width"\s*:\s*(\d+)/);
+  const widthMatch = norm.match(/"dimensions"\s*:\s*\{\s*"height"\s*:\s*(\d+)\s*,\s*"width"\s*:\s*(\d+)/);
   const width = widthMatch ? Number.parseInt(widthMatch[2], 10) : undefined;
   const height = widthMatch ? Number.parseInt(widthMatch[1], 10) : undefined;
 
-  // Video URL from JSON or HTML fallbacks
-  const videoJsonMatch = html.match(/"video_url"\s*:\s*"(https?:[^"]+)"/);
-  const videoTagMatch = html.match(/<video[^>]+src="(https?:[^"]+)"/i);
-  const ogVideoMatch = html.match(/property="og:video(?::secure_url)?"[^>]+content="(https?:[^"]+)"/i);
+  // Video URL from JSON (video_url / playback_url / contentUrl / video_versions) or HTML fallbacks
+  const videoJsonMatch =
+    norm.match(/"video_url"\s*:\s*"(https?:[^"]+)"/) ??
+    norm.match(/"playback_url"\s*:\s*"(https?:[^"]+)"/) ??
+    norm.match(/"contentUrl"\s*:\s*"(https?:[^"]+)"/) ??
+    norm.match(/"video_versions"\s*:\s*\[\s*\{[^}]*?"url"\s*:\s*"(https?:[^"]+)"/);
+  const videoTagMatch = norm.match(/<video[^>]+src="(https?:[^"]+)"/i);
+  const ogVideoMatch = norm.match(/property="og:video(?::secure_url)?"[^>]+content="(https?:[^"]+)"/i);
   const rawVideo = videoJsonMatch?.[1] ?? videoTagMatch?.[1] ?? ogVideoMatch?.[1];
   const videoUrl = rawVideo ? unescapeEmbedUrl(rawVideo) : undefined;
 
   // Thumbnail / display_url
-  const thumbJsonMatch = html.match(/"display_url"\s*:\s*"(https?:[^"]+)"/);
-  const ogImageMatch = html.match(/property="og:image"[^>]+content="(https?:[^"]+)"/i);
+  const thumbJsonMatch =
+    norm.match(/"display_url"\s*:\s*"(https?:[^"]+)"/) ??
+    norm.match(/"thumbnail_src"\s*:\s*"(https?:[^"]+)"/);
+  const ogImageMatch = norm.match(/property="og:image"[^>]+content="(https?:[^"]+)"/i);
   const rawThumb = thumbJsonMatch?.[1] ?? ogImageMatch?.[1];
   const thumbnailUrl = rawThumb ? unescapeEmbedUrl(rawThumb) : undefined;
 
   // Carousel slides (edge_sidecar_to_children)
   const slides: InstagramEmbedSlide[] = [];
-  if (html.includes('edge_sidecar_to_children')) {
-    const nodeRegex = /"is_video"\s*:\s*(true|false)[\s\S]{0,600}?"display_url"\s*:\s*"(https?:[^"]+)"(?:[\s\S]{0,400}?"video_url"\s*:\s*"(https?:[^"]+)")?/g;
+  if (norm.includes('edge_sidecar_to_children')) {
+    const nodeRegex = /"is_video"\s*:\s*(true|false)[^}]{0,600}?"display_url"\s*:\s*"(https?:[^"]+)"(?:[^}]{0,400}?"video_url"\s*:\s*"(https?:[^"]+)")?/g;
     let m: RegExpExecArray | null;
-    while ((m = nodeRegex.exec(html)) !== null) {
+    while ((m = nodeRegex.exec(norm)) !== null) {
       const isVid = m[1] === 'true';
       const disp = unescapeEmbedUrl(m[2]);
       const vid = m[3] ? unescapeEmbedUrl(m[3]) : undefined;

@@ -92,29 +92,39 @@ object YouTubeDirectExtractor {
         }
     }
 
+    fun normalizeWatchUrl(url: String): String {
+        val id = FastMetadataExtractor.extractYouTubeVideoId(url) ?: return url
+        return "https://www.youtube.com/watch?v=$id"
+    }
+
     fun tryExtract(rawUrl: String, cleanUrl: String): AnalyzedMedia? {
-        if (!RasidEngine.isYouTubeUrl(cleanUrl)) return null
+        return tryExtractWithDiag(rawUrl, cleanUrl).first
+    }
+
+    fun tryExtractWithDiag(rawUrl: String, cleanUrl: String): Pair<AnalyzedMedia?, String> {
+        if (!RasidEngine.isYouTubeUrl(cleanUrl)) return Pair(null, "[L1-NewPipe] non_youtube")
+        val canonicalWatchUrl = normalizeWatchUrl(cleanUrl)
         return try {
             ensureInit()
-            val info = StreamInfo.getInfo(ServiceList.YouTube, cleanUrl)
+            val info = StreamInfo.getInfo(ServiceList.YouTube, canonicalWatchUrl)
             val durationSec = info.duration.toInt().coerceAtLeast(0)
             val formats = buildFormats(info, durationSec)
             if (formats.isEmpty()) {
-                Log.w(RasidEngine.TAG, "YouTubeDirectExtractor returned 0 formats for $cleanUrl")
-                return null
+                Log.w(RasidEngine.TAG, "YouTubeDirectExtractor returned 0 formats for $canonicalWatchUrl")
+                return Pair(null, "[L1-NewPipe] 0 formats")
             }
 
             val thumbUrl = info.thumbnails.lastOrNull()?.url?.takeIf { it.isNotBlank() }
-                ?: FastMetadataExtractor.extractYouTubeVideoId(cleanUrl)?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+                ?: FastMetadataExtractor.extractYouTubeVideoId(canonicalWatchUrl)?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
             val thumbDataUri = thumbUrl?.let { RasidEngine.fetchThumbnailDataUri(it) }
 
             val media = AnalyzedMedia(
                 sourceUrl = rawUrl,
-                cleanUrl = cleanUrl,
-                videoId = info.id.ifBlank { FastMetadataExtractor.extractYouTubeVideoId(cleanUrl) ?: "yt_${cleanUrl.hashCode()}" },
+                cleanUrl = canonicalWatchUrl,
+                videoId = info.id.ifBlank { FastMetadataExtractor.extractYouTubeVideoId(canonicalWatchUrl) ?: "yt_${canonicalWatchUrl.hashCode()}" },
                 platform = "youtube",
-                mediaType = if (cleanUrl.contains("/shorts/", true)) "reel" else "video",
-                title = info.name.ifBlank { cleanUrl },
+                mediaType = if (rawUrl.contains("/shorts/", true) || cleanUrl.contains("/shorts/", true)) "reel" else "video",
+                title = info.name.ifBlank { canonicalWatchUrl },
                 channel = info.uploaderName.ifBlank { "YouTube" },
                 durationSec = durationSec,
                 thumbnailUrl = thumbUrl,
@@ -124,10 +134,11 @@ object YouTubeDirectExtractor {
                 formats = formats
             )
             Log.i(RasidEngine.TAG, "YouTubeDirectExtractor (NewPipe) OK: ${formats.size} formats for ${info.id}")
-            media
+            Pair(media, "[L1-NewPipe] OK")
         } catch (e: Throwable) {
-            Log.w(RasidEngine.TAG, "YouTubeDirectExtractor (NewPipe) failed: ${e.javaClass.simpleName}: ${e.message}")
-            null
+            val reason = "${e.javaClass.simpleName}: ${e.message}"
+            Log.w(RasidEngine.TAG, "YouTubeDirectExtractor (NewPipe) failed: $reason")
+            Pair(null, "[L1-NewPipe] $reason")
         }
     }
 

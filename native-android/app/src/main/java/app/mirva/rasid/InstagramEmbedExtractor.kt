@@ -99,7 +99,8 @@ object InstagramEmbedExtractor {
                 }
 
                 val reason = classifyMissReason(html, finalLoc)
-                lastDiag = "[IG-Embed] HTTP ${fetched.code} | redirected=$finalLoc | len=${html.length} | reason=$reason"
+                val clues = buildClues(html)
+                lastDiag = "[IG-Embed] HTTP ${fetched.code} | redirected=$finalLoc | len=${html.length} | reason=$reason | $clues"
                 Log.w(RasidEngine.TAG, lastDiag)
             } catch (e: Throwable) {
                 lastDiag = "[IG-Embed] reason=network_error (${e.javaClass.simpleName}: ${e.message})"
@@ -153,6 +154,15 @@ object InstagramEmbedExtractor {
         }
     }
 
+    private fun buildClues(html: String): String {
+        val lower = html.lowercase()
+        val hasVideoUrl = lower.contains("video_url") || lower.contains("video_versions") || lower.contains("playback_url")
+        val hasSidecar = lower.contains("edge_sidecar_to_children") || lower.contains("carousel_media")
+        val hasLoginPrompt = lower.contains("log in to instagram") || lower.contains("loginform")
+        val hasWatchOnIg = lower.contains("watch on instagram") || lower.contains("view more on instagram")
+        return "clues(v=$hasVideoUrl,sc=$hasSidecar,login=$hasLoginPrompt,watch=$hasWatchOnIg)"
+    }
+
     private fun unescapeUrl(raw: String): String {
         return raw
             .replace("\\u0026", "&")
@@ -188,19 +198,26 @@ object InstagramEmbedExtractor {
         code: String,
         rawKind: String
     ): AnalyzedMedia? {
+        // Normalize multi-level escaped JSON (\" -> ", \\/ -> /) so both raw and stringified JSON payloads match
+        val norm = html
+            .replace("\\\"", "\"")
+            .replace("\\\\/", "/")
+            .replace("\\/", "/")
+
         val videoUrl = (
-            Regex("\"video_url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("\"playback_url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("\"contentUrl\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("\"video_versions\"\\s*:\\s*\\[\\s*\\{[^}]*?\"url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("<video[^>]+src=\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("property=\"og:video(?::secure_url)?\"[^>]+content=\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+            Regex("\"video_url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(norm)?.groupValues?.getOrNull(1)
+                ?: Regex("\"playback_url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(norm)?.groupValues?.getOrNull(1)
+                ?: Regex("\"contentUrl\"\\s*:\\s*\"(https?:[^\"]+)\"").find(norm)?.groupValues?.getOrNull(1)
+                ?: Regex("\"video_versions\"\\s*:\\s*\\[\\s*\\{[^}]*?\"url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(norm)?.groupValues?.getOrNull(1)
+                ?: Regex("<video[^>]+src=\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE).find(norm)?.groupValues?.getOrNull(1)
+                ?: Regex("property=\"og:video(?::secure_url)?\"[^>]+content=\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE).find(norm)?.groupValues?.getOrNull(1)
             )?.let { unescapeUrl(it) }
 
         val thumbUrl = (
-            Regex("\"display_url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("\"thumbnail_src\"\\s*:\\s*\"(https?:[^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("property=\"og:image\"[^>]+content=\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+            Regex("\"display_url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(norm)?.groupValues?.getOrNull(1)
+                ?: Regex("\"thumbnail_src\"\\s*:\\s*\"(https?:[^\"]+)\"").find(norm)?.groupValues?.getOrNull(1)
+                ?: Regex("\"image_versions2\"[\\s\\S]{0,200}?\"url\"\\s*:\\s*\"(https?:[^\"]+)\"").find(norm)?.groupValues?.getOrNull(1)
+                ?: Regex("property=\"og:image\"[^>]+content=\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE).find(norm)?.groupValues?.getOrNull(1)
             )?.let { unescapeUrl(it) }
 
         if (videoUrl.isNullOrBlank()) {

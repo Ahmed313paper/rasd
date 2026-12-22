@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sanitizeLink } from './linkSanitizer';
+import { sanitizeLink, normalizeYouTubeWatchUrl } from './linkSanitizer';
 import { parseCaptions, deduplicateRollingCues, convertToCleanLrc, convertToCleanSrt } from './lyricsCleaner';
 import {
   computeSelectionActions,
@@ -20,6 +20,7 @@ import {
   parseSemVer,
 } from './versionCompare';
 import {
+  buildFfmpegMuxArgs,
   computeVerticalResolutionTier,
   estimateFileSizeBytes,
   extractUrlFromClipboardText,
@@ -326,4 +327,86 @@ test('selectionLogic formats compact progress, ETA, and resolves distinct Audio/
   assert.equal(imageStyle.shape, 'square');
   assert.equal(imageStyle.accentTone, 'image');
   assert.equal(imageStyle.pillText, 'معرض (5)');
+});
+
+test('normalizeYouTubeWatchUrl converts Shorts and youtu.be URLs to canonical watch?v= URLs', () => {
+  assert.equal(
+    normalizeYouTubeWatchUrl('https://www.youtube.com/shorts/E4FgF4LFIiw?feature=share'),
+    'https://www.youtube.com/watch?v=E4FgF4LFIiw'
+  );
+  assert.equal(
+    normalizeYouTubeWatchUrl('https://m.youtube.com/shorts/AbCdEfGh123'),
+    'https://www.youtube.com/watch?v=AbCdEfGh123'
+  );
+  assert.equal(
+    normalizeYouTubeWatchUrl('https://youtu.be/dQw4w9WgXcQ?si=xyz'),
+    'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+  );
+  assert.equal(
+    normalizeYouTubeWatchUrl('https://www.instagram.com/reel/DhIlfmShE9A/'),
+    'https://www.instagram.com/reel/DhIlfmShE9A/'
+  );
+});
+
+test('instagramEmbedParser handles multi-escaped JSON video_versions and edge_sidecar_to_children carousels', () => {
+  const escapedVersions = `
+    <script>
+      var data = "{\\"video_versions\\":[{\\"url\\":\\"https:\\\\\\/\\\\\\/scontent.cdninstagram.com\\\\\\/v\\\\\\/reel99.mp4?efg=1\\u0026oe=9\\"}],\\"username\\":\\"studio_ar\\"}";
+    </script>
+  `;
+  const vParsed = parseInstagramEmbedHtml(escapedVersions);
+  assert.equal(vParsed.status, 'ok');
+  assert.equal(vParsed.videoUrl, 'https://scontent.cdninstagram.com/v/reel99.mp4?efg=1&oe=9');
+  assert.equal(vParsed.author, 'studio_ar');
+
+  const escapedCarousel = `
+    <script>
+      var payload = "{\\"edge_sidecar_to_children\\":{\\"edges\\":[{\\"node\\":{\\"is_video\\":false,\\"display_url\\":\\"https:\\\\\\/\\\\\\/scontent.cdninstagram.com\\\\\\/p1.jpg\\"}},{\\"node\\":{\\"is_video\\":true,\\"display_url\\":\\"https:\\\\\\/\\\\\\/scontent.cdninstagram.com\\\\\\/p2.jpg\\",\\"video_url\\":\\"https:\\\\\\/\\\\\\/scontent.cdninstagram.com\\\\\\/v2.mp4\\"}}]}}";
+    </script>
+  `;
+  const cParsed = parseInstagramEmbedHtml(escapedCarousel);
+  assert.equal(cParsed.status, 'ok');
+  assert.equal(cParsed.slides.length, 2);
+  assert.equal(cParsed.slides[0].kind, 'photo');
+  assert.equal(cParsed.slides[0].url, 'https://scontent.cdninstagram.com/p1.jpg');
+  assert.equal(cParsed.slides[1].kind, 'video');
+  assert.equal(cParsed.slides[1].url, 'https://scontent.cdninstagram.com/v2.mp4');
+});
+
+test('buildFfmpegMuxArgs defaults to -c copy and only transcodes when Editor-Safe is explicitly enabled', () => {
+  const fastCopy = buildFfmpegMuxArgs({
+    videoPath: '/tmp/v.mp4',
+    audioPath: '/tmp/a.m4a',
+    outputPath: '/out/final.mp4',
+    videoCodec: 'VP9',
+    audioCodec: 'Opus',
+    editorSafeTranscode: false,
+  });
+  assert.ok(fastCopy.includes('-nostdin'));
+  assert.ok(fastCopy.includes('-c'));
+  assert.ok(fastCopy.includes('copy'));
+  assert.ok(!fastCopy.includes('libx264'));
+
+  const editorSafeH264 = buildFfmpegMuxArgs({
+    videoPath: '/tmp/v.mp4',
+    audioPath: '/tmp/a.opus',
+    outputPath: '/out/final.mp4',
+    videoCodec: 'H.264',
+    audioCodec: 'Opus',
+    editorSafeTranscode: true,
+  });
+  assert.ok(editorSafeH264.includes('-c:v'));
+  assert.equal(editorSafeH264[editorSafeH264.indexOf('-c:v') + 1], 'copy');
+  assert.equal(editorSafeH264[editorSafeH264.indexOf('-c:a') + 1], 'aac');
+
+  const editorSafeVp9 = buildFfmpegMuxArgs({
+    videoPath: '/tmp/v.webm',
+    audioPath: '/tmp/a.opus',
+    outputPath: '/out/final.mp4',
+    videoCodec: 'VP9',
+    audioCodec: 'Opus',
+    editorSafeTranscode: true,
+  });
+  assert.equal(editorSafeVp9[editorSafeVp9.indexOf('-c:v') + 1], 'libx264');
+  assert.ok(editorSafeVp9.includes('ultrafast'));
 });
