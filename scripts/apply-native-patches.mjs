@@ -488,7 +488,7 @@ function patchAppBuildGradle() {
     }
   }
 
-  // Wire OkHttp, NewPipeExtractor (v0.27.2), coreLibraryDesugaring, youtubedl-android (0.17.4) & Kotlin coroutines
+  // Wire OkHttp, NewPipeExtractor (v0.27.1 — pure Java, avoids v0.27.2 Kotlin 2.5.0 metadata clash with AGP 9.4.1 / Kotlin 2.2.0), coreLibraryDesugaring, youtubedl-android (0.17.4) & Kotlin coroutines
   if (!content.includes('desugar_jdk_libs_nio')) {
     content = content.replace(
       /(dependencies\s*\{)/,
@@ -504,8 +504,10 @@ function patchAppBuildGradle() {
   if (!content.includes('TeamNewPipe:NewPipeExtractor')) {
     content = content.replace(
       /(dependencies\s*\{)/,
-      `$1\n    implementation "com.github.TeamNewPipe:NewPipeExtractor:v0.27.2"`
+      `$1\n    implementation "com.github.TeamNewPipe:NewPipeExtractor:v0.27.1"`
     );
+  } else {
+    content = content.replace(/com\.github\.TeamNewPipe:NewPipeExtractor:v0\.27\.2/g, 'com.github.TeamNewPipe:NewPipeExtractor:v0.27.1');
   }
   if (!content.includes('io.github.junkfood02.youtubedl-android')) {
     content = content.replace(
@@ -517,7 +519,7 @@ function patchAppBuildGradle() {
   }
 
   fs.writeFileSync(gradlePath, content, 'utf8');
-  console.log(`[rasid-patch] Patched app/build.gradle (v${versionName}, versionCode=${versionCode}, NewPipeExtractor:v0.27.2, OkHttp:4.12.0, youtubedl-android:0.17.4).`);
+  console.log(`[rasid-patch] Patched app/build.gradle (v${versionName}, versionCode=${versionCode}, NewPipeExtractor:v0.27.1, OkHttp:4.12.0, youtubedl-android:0.17.4).`);
 }
 
 if (!fs.existsSync(androidDir)) {
