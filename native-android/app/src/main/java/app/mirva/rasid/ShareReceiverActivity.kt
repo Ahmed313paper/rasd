@@ -197,9 +197,9 @@ class ShareReceiverActivity : AppCompatActivity() {
         titleCol.addView(titleView)
 
         metaView = TextView(this).apply {
-            text = "راصد · منقّى ✓"
+            text = "راصد · منقّى ✓ · Build: ${BuildConfig.RASID_BUILD_SHA}"
             setTextColor(COLOR_ACCENT)
-            textSize = 12f
+            textSize = 11.5f
             setPadding(0, dp(3), 0, 0)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -308,9 +308,18 @@ class ShareReceiverActivity : AppCompatActivity() {
             }
             setOnClickListener { runAnalysis(currentCleanUrl, bypassCache = true) }
         }
+        val buildStampFooter = TextView(this).apply {
+            text = "Build: ${BuildConfig.RASID_BUILD_SHA}"
+            setTextColor(COLOR_TEXT_SECONDARY)
+            textSize = 10f
+            textDirection = View.TEXT_DIRECTION_LTR
+            gravity = Gravity.END
+            setPadding(0, dp(6), 0, 0)
+        }
         errorContainer.addView(errorTextView)
         errorContainer.addView(loginFixBtn)
         errorContainer.addView(retryBtn)
+        errorContainer.addView(buildStampFooter)
         root.addView(errorContainer)
 
         // Mode switcher (نوع الملف: فيديو / صوت)

@@ -34,6 +34,15 @@ test('linkSanitizer removes YouTube and Instagram tracking params while preservi
   assert.equal(ig.videoId, 'ig_C9xYz12345');
   assert.equal(ig.cleanUrl, 'https://www.instagram.com/reel/C9xYz12345/');
   assert.deepEqual(ig.removedTrackers.sort(), ['fbclid', 'igsh']);
+
+  // Instagram rotating 4-letter query params (?jplx=, ?hvrq=) must ALL be stripped
+  const igJplx = sanitizeLink('https://www.instagram.com/reel/DhOB7pQxZzq/?jplx=MXBlMTIzNA==&hvrq=xyz999');
+  assert.equal(igJplx.isValid, true);
+  assert.equal(igJplx.cleanUrl, 'https://www.instagram.com/reel/DhOB7pQxZzq/');
+  assert.deepEqual(igJplx.removedTrackers.sort(), ['hvrq', 'jplx']);
+
+  const igPost = sanitizeLink('https://instagram.com/p/AbCd12345?hvrq=test123');
+  assert.equal(igPost.cleanUrl, 'https://www.instagram.com/p/AbCd12345/');
 });
 
 test('linkSanitizer extracts URL from share snippet text and rejects invalid input', () => {

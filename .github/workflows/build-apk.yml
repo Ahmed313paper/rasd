@@ -61,19 +61,22 @@ jobs:
             const versionName = `${major}.${minor}.${patch}`;
             const versionCode = major * 10000 + minor * 100 + patch;
             const apkFilename = isTag ? `${refName}.apk` : `rasid-${refName}.apk`;
+            const buildSha = (process.env.GITHUB_SHA || "local").slice(0, 7);
             const out = [
               `is_release_tag=${isTag}`,
               `version_name=${versionName}`,
               `version_code=${versionCode}`,
-              `apk_filename=${apkFilename}`
+              `apk_filename=${apkFilename}`,
+              `build_sha=${buildSha}`
             ].join("\n") + "\n";
             fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
-            console.log(`Resolved: is_release_tag=${isTag}, versionName=${versionName}, versionCode=${versionCode}, apkFilename=${apkFilename}`);
+            console.log(`Resolved: is_release_tag=${isTag}, versionName=${versionName}, versionCode=${versionCode}, apkFilename=${apkFilename}, buildSha=${buildSha}`);
           '
 
       - name: Build production web bundle
         env:
           VITE_GITHUB_REPO: ${{ github.repository }}
+          VITE_BUILD_SHA: ${{ steps.ver.outputs.build_sha }}
         run: npm run build
 
       - name: Setup Java (JDK 21)
@@ -114,6 +117,7 @@ jobs:
         env:
           APP_VERSION_NAME: ${{ steps.ver.outputs.version_name }}
           APP_VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          APP_BUILD_SHA: ${{ steps.ver.outputs.build_sha }}
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -145,6 +149,10 @@ jobs:
         env:
           IS_RELEASE_TAG: ${{ steps.ver.outputs.is_release_tag }}
           APK_FILENAME: ${{ steps.ver.outputs.apk_filename }}
+          BUILD_SHA: ${{ steps.ver.outputs.build_sha }}
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          SIGNED: ${{ steps.keystore.outputs.signed }}
         run: |
           mkdir -p dist-apk
           if [ "$IS_RELEASE_TAG" = "true" ]; then
@@ -158,7 +166,18 @@ jobs:
           fi
           echo "Found APK: $APK_PATH"
           cp "$APK_PATH" "dist-apk/${APK_FILENAME}"
+          APK_SIZE=$(du -h "dist-apk/${APK_FILENAME}" | cut -f1)
+          BUILD_TS=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
           ls -lh "dist-apk/${APK_FILENAME}"
+          {
+            echo "### RASID APK Build Summary"
+            echo "- **APK:** \`${APK_FILENAME}\`"
+            echo "- **Size:** ${APK_SIZE}"
+            echo "- **Build Stamp (SHA):** \`${BUILD_SHA}\`"
+            echo "- **Version:** \`v${VERSION_NAME}\` (\`versionCode=${VERSION_CODE}\`)"
+            echo "- **Persistent Keystore Signed:** \`${SIGNED}\`"
+            echo "- **Built At:** ${BUILD_TS}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7

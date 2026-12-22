@@ -11,6 +11,7 @@
  * 3. Merges `AndroidManifest.additions.xml` (permissions, `<queries>`, `ShareReceiverActivity`, `CookiesLoginActivity`, `RasidDownloadService`, `FileProvider`, `hardwareAccelerated`, `extractNativeLibs`).
  * 4. Patches `android/app/build.gradle` with locked `applicationId`, deterministic `versionCode`/`versionName`, persistent env-driven `signingConfigs.rasid` on BOTH `debug` and `release`, `arm64-v8a` ABI filter, `useLegacyPackaging`, and `youtubedl-android` (`0.18.1`).
  */
+import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -368,11 +369,22 @@ function patchAndroidManifest() {
   console.log('[rasid-patch] Merged AndroidManifest.xml (permissions, queries, ShareReceiverActivity, FileProvider, service).');
 }
 
+function resolveBuildSha() {
+  const envSha = (process.env.APP_BUILD_SHA || '').trim();
+  if (envSha) return envSha.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 12);
+  try {
+    return execSync('git rev-parse --short HEAD', { cwd: rootDir, encoding: 'utf8' }).trim().slice(0, 12);
+  } catch {
+    return 'local';
+  }
+}
+
 function patchAppBuildGradle() {
   const gradlePath = path.join(androidDir, 'app', 'build.gradle');
   if (!fs.existsSync(gradlePath)) return;
 
   const { versionName, versionCode } = resolveAppVersion();
+  const buildSha = resolveBuildSha();
   let content = fs.readFileSync(gradlePath, 'utf8');
 
   // Lock applicationId
@@ -381,6 +393,25 @@ function patchAppBuildGradle() {
   // Inject deterministic monotonic versionCode & versionName
   content = content.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
   content = content.replace(/versionName\s+["'][^"']+["']/, `versionName "${versionName}"`);
+
+  // Inject BuildConfig.RASID_BUILD_SHA for on-device build verification
+  if (content.includes('RASID_BUILD_SHA')) {
+    content = content.replace(
+      /buildConfigField\s+"String",\s*"RASID_BUILD_SHA",\s*".*?"/,
+      `buildConfigField "String", "RASID_BUILD_SHA", "\\"${buildSha}\\""`
+    );
+  } else {
+    content = content.replace(
+      /(defaultConfig\s*\{)/,
+      `$1\n        buildConfigField "String", "RASID_BUILD_SHA", "\\"${buildSha}\\""`
+    );
+  }
+  if (!content.includes('buildFeatures')) {
+    content = content.replace(
+      /(android\s*\{)/,
+      `$1\n    buildFeatures {\n        buildConfig = true\n    }`
+    );
+  }
 
   // Add arm64-v8a ABI filter inside defaultConfig
   if (!content.includes('arm64-v8a')) {

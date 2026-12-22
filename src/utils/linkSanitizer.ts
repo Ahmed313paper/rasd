@@ -144,7 +144,33 @@ export function sanitizeLink(rawInput: string): SanitizedLinkResult {
     };
   }
 
+  const platform = detectPlatform(parsed.hostname);
   const removedTrackers: string[] = [];
+
+  // Instagram rotates random 4-letter query params (?jplx=, ?hvrq=, etc.):
+  // for /reel/, /reels/, /p/, and /tv/ URLs, strip ALL query params to canonical form.
+  if (platform === 'instagram') {
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    const kind = parts[0]?.toLowerCase();
+    const code = parts[1];
+    if ((kind === 'reel' || kind === 'reels' || kind === 'p' || kind === 'tv') && code) {
+      for (const [key] of parsed.searchParams.entries()) {
+        if (!removedTrackers.includes(key)) {
+          removedTrackers.push(key);
+        }
+      }
+      const canonicalKind = kind === 'reels' ? 'reel' : kind;
+      return {
+        originalUrl: trimmed,
+        cleanUrl: `https://www.instagram.com/${canonicalKind}/${code}/`,
+        isValid: true,
+        removedTrackers,
+        platform,
+        videoId: `ig_${code}`,
+      };
+    }
+  }
+
   const keysToDelete: string[] = [];
 
   for (const [key] of parsed.searchParams.entries()) {
@@ -165,7 +191,6 @@ export function sanitizeLink(rawInput: string): SanitizedLinkResult {
     parsed.hash = '';
   }
 
-  const platform = detectPlatform(parsed.hostname);
   const videoId = extractVideoId(parsed, platform);
   const cleanUrl = parsed.toString().replace(/\?$/, '');
 

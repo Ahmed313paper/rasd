@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { MediaThumb } from '../components/MediaThumb';
 import { MirvaLeafMark, RasidLogoMark } from '../components/RasidIcons';
+import { APP_BUILD_SHA } from '../config/release';
 import { writeClipboardText } from '../native/rasidBridge';
 import { useRasidStore } from '../store/useRasidStore';
 import type { DefaultResolution, LanguageMode, ThemeMode } from '../types/rasid';
@@ -1015,7 +1016,7 @@ export const SettingsSubPages: React.FC = () => {
                         className="mt-0.5 text-[11.5px] font-mono-tech tabular-nums truncate"
                         style={{ color: 'var(--text-muted)' }}
                       >
-                        {installedAppInfo.packageId} • v{installedAppInfo.versionName} ({installedAppInfo.versionCode})
+                        {installedAppInfo.packageId} • v{installedAppInfo.versionName} ({installedAppInfo.versionCode}) · Build: {APP_BUILD_SHA}
                       </div>
                     </div>
                   </div>

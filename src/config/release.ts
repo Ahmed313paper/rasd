@@ -37,6 +37,13 @@ export const GITHUB_RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/
 export const GITHUB_RELEASES_LIST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=10`;
 export const APP_PACKAGE_ID = 'app.mirva.rasid';
 export const APP_VERSION = '1.0.0';
+export const APP_BUILD_SHA: string =
+  typeof import.meta !== 'undefined' &&
+  typeof import.meta.env !== 'undefined' &&
+  typeof import.meta.env.VITE_BUILD_SHA === 'string' &&
+  import.meta.env.VITE_BUILD_SHA.trim().length > 0
+    ? import.meta.env.VITE_BUILD_SHA.trim()
+    : 'local';
 
 const RELEASE_CACHE_KEY = 'rasid.v1.releaseCache';
 const RELEASE_CACHE_TTL_MS = 90 * 60 * 1000; // 90 minutes to respect GitHub unauthenticated rate limits

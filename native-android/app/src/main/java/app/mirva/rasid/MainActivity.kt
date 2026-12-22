@@ -146,6 +146,18 @@ object RasidUrlSanitizer {
         return try {
             val uri = android.net.Uri.parse(candidate)
             if (uri.scheme != "http" && uri.scheme != "https") return null
+            val host = uri.host?.lowercase().orEmpty()
+            // Strip ALL query parameters for Instagram /reel/, /reels/, /p/, /tv/ URLs
+            if (host.endsWith("instagram.com") || host == "instagr.am") {
+                val segs = uri.pathSegments
+                if (segs.size >= 2) {
+                    val kind = segs[0].lowercase()
+                    if (kind == "reel" || kind == "reels" || kind == "p" || kind == "tv") {
+                        val canonicalKind = if (kind == "reels") "reel" else kind
+                        return "https://www.instagram.com/$canonicalKind/${segs[1]}/"
+                    }
+                }
+            }
             val builder = uri.buildUpon().clearQuery()
             for (name in uri.queryParameterNames) {
                 val lower = name.lowercase()
