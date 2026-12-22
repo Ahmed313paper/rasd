@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  RASID (راصد) — Merge into android/app/src/main/res/values/styles.xml
-  Eliminates white flash on cold start and provides a clean translucent overlay
-  theme for ShareReceiverActivity.
+  RASID (راصد) — Synced into android/app/src/main/res/values/rasid_styles.xml.
+  AppTheme.NoActionBarLaunch is patched directly in values/styles.xml and values-v31/styles.xml.
 -->
 <resources>
     <!-- Default OLED/Dark startup background (no white flash before React splash) -->

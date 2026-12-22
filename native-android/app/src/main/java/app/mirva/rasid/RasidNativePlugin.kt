@@ -1,6 +1,8 @@
 package app.mirva.rasid
 
 import android.app.Activity
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -216,9 +218,43 @@ class RasidNativePlugin : Plugin() {
             Intent.createChooser(viewIntent, "Open with")
         }
 
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(launchIntent)
-        call.resolve(JSObject().put("opened", true))
+        try {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(launchIntent)
+            call.resolve(JSObject().put("opened", true))
+        } catch (e: Exception) {
+            call.reject("No app found to open file: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun openExternalUrl(call: PluginCall) {
+        val url = call.getString("url")?.trim()
+        if (url.isNullOrEmpty()) {
+            call.reject("Missing url")
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            call.resolve(JSObject().put("opened", true))
+        } catch (e: Exception) {
+            call.reject("Unable to open URL: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun readClipboardText(call: PluginCall) {
+        try {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val text = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+            call.resolve(JSObject().put("text", text))
+        } catch (e: Exception) {
+            call.resolve(JSObject().put("text", null))
+        }
     }
 
     @PluginMethod

@@ -133,6 +133,7 @@ textarea,
 .selectable-text {
   user-select: text;
   -webkit-user-select: text;
+  -webkit-touch-callout: default;
 }
 
 .font-mono-tech {

@@ -57,7 +57,6 @@ export const Dialogs: React.FC = () => {
             style={{
               backgroundColor: 'var(--card)',
               border: '1px solid var(--border-strong)',
-              boxShadow: '0 24px 64px rgba(0,0,0,0.45)',
             }}
             role="dialog"
             aria-modal="true"

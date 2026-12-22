@@ -11,9 +11,7 @@ import type {
 } from '../types/rasid';
 import {
   APP_VERSION,
-  GITHUB_RELEASES_API,
-  GITHUB_RELEASES_PAGE,
-  IS_REPO_CONFIGURED,
+  checkLatestGitHubRelease,
 } from '../config/release';
 import { sanitizeLink } from '../utils/linkSanitizer';
 import { buildTargetPath } from '../utils/selectionLogic';
@@ -446,45 +444,8 @@ export function createMockRasidBridge(): RasidNativePlugin {
       };
     },
 
-    async checkAppUpdates(currentVersion: string): Promise<ReleaseInfo> {
-      if (IS_REPO_CONFIGURED && typeof fetch === 'function') {
-        try {
-          const res = await fetch(GITHUB_RELEASES_API, {
-            headers: { Accept: 'application/vnd.github+json' },
-          });
-          if (res.ok) {
-            const data = (await res.json()) as {
-              tag_name?: string;
-              published_at?: string;
-              body?: string;
-              html_url?: string;
-            };
-            const latest = data.tag_name ?? currentVersion;
-            return {
-              currentVersion,
-              latestVersion: latest,
-              hasUpdate: latest !== currentVersion,
-              publishedAt: (data.published_at ?? '').slice(0, 10) || '2026-12-22',
-              notesAr: data.body?.trim() || 'يتوفر إصدار جديد من راصد عبر GitHub Releases.',
-              notesEn: data.body?.trim() || 'A new release of RASID is available on GitHub Releases.',
-              downloadUrl: data.html_url ?? GITHUB_RELEASES_PAGE,
-            };
-          }
-        } catch {
-          // Graceful fallback in offline or preview environments
-        }
-      }
-
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      return {
-        currentVersion,
-        latestVersion: APP_VERSION,
-        hasUpdate: false,
-        publishedAt: '2026-12-22',
-        notesAr: 'الإصدار الأول المستقر من راصد — توزيع مباشر عبر GitHub Releases بدون إعلانات أو تتبّع.',
-        notesEn: 'Initial stable release of RASID — direct APK distribution via GitHub Releases, zero ads.',
-        downloadUrl: GITHUB_RELEASES_PAGE,
-      };
+    async checkAppUpdates(currentVersion: string, force = true): Promise<ReleaseInfo> {
+      return checkLatestGitHubRelease({ currentVersion: currentVersion || APP_VERSION, force });
     },
 
     async openInMada(_filePath: string): Promise<boolean> {

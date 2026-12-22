@@ -13,7 +13,7 @@ import { SettingsSubPages } from './screens/SettingsSubPages';
 import { RasidProvider, useRasidStore } from './store/useRasidStore';
 
 const RasidShell: React.FC = () => {
-  const { activeTab, isRTL, isMultiSelect, settingsSubPage, toast } = useRasidStore();
+  const { activeTab, isRTL, isMultiSelect, settingsSubPage, toast, isKeyboardOpen } = useRasidStore();
 
   const hasSettingsSubPage = activeTab === 'settings' && settingsSubPage !== null;
   const hideMainChrome = isMultiSelect || hasSettingsSubPage;
@@ -24,75 +24,48 @@ const RasidShell: React.FC = () => {
       className="relative h-full w-full overflow-hidden"
       style={{ backgroundColor: 'var(--bg)', color: 'var(--text)' }}
     >
-      {/* Main Fixed Top Bar & Bottom Tab Bar — smoothly slide out during Multi-Select or Settings Sub-Pages */}
+      {/* Main Fixed Top Bar & Bottom Tab Bar — smoothly slide out during Multi-Select, Settings Sub-Pages, or Soft Keyboard */}
       <TopBar hidden={hideMainChrome} />
-      <BottomTabBar hidden={hideMainChrome} />
+      <BottomTabBar hidden={hideMainChrome || isKeyboardOpen} />
 
-      {/* Root View Stack — gentle shift (-dirSign * 22%) and dim when a Settings Sub-Page is pushed */}
+      {/* Root View Stack — gentle shift (-dirSign * 18%) when a Settings Sub-Page is pushed */}
       <motion.main
         animate={{
-          x: hasSettingsSubPage ? `${-dirSign * 22}%` : '0%',
+          x: hasSettingsSubPage ? `${-dirSign * 18}%` : '0%',
         }}
         transition={{
-          duration: hasSettingsSubPage ? 0.28 : 0.24,
+          duration: 0.18,
           ease: [0.32, 0.72, 0, 1],
         }}
         className="relative h-full w-full overflow-hidden"
         style={{ willChange: hasSettingsSubPage ? 'transform' : 'auto' }}
       >
-        {/* Root Tabs — Home & Downloads animate with subtle ±12px slide + fade; Settings stays mounted underneath sub-pages so scroll is preserved */}
+        {/* All 3 root tabs stay mounted with independent scroll containers so URL input & scroll position never reset */}
         <div
-          className={`h-full w-full overflow-y-auto no-scrollbar pt-topbar-safe pb-nav-safe ${
-            activeTab === 'home' ? 'block' : 'hidden'
+          className={`absolute inset-0 h-full w-full overflow-y-auto no-scrollbar pt-topbar-safe pb-nav-safe transition-opacity duration-150 ${
+            activeTab === 'home' ? 'opacity-100 pointer-events-auto z-10' : 'opacity-0 pointer-events-none z-0'
           }`}
+          aria-hidden={activeTab !== 'home'}
         >
-          <AnimatePresence mode="wait">
-            {activeTab === 'home' && (
-              <motion.div
-                key="tab-home"
-                initial={{ opacity: 0, x: dirSign * 12 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -dirSign * 12 }}
-                transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-              >
-                <HomeScreen />
-              </motion.div>
-            )}
-          </AnimatePresence>
+          <HomeScreen />
         </div>
 
         <div
-          className={`h-full w-full overflow-y-auto no-scrollbar pt-topbar-safe pb-nav-safe ${
-            activeTab === 'downloads' ? 'block' : 'hidden'
+          className={`absolute inset-0 h-full w-full overflow-y-auto no-scrollbar pt-topbar-safe pb-nav-safe transition-opacity duration-150 ${
+            activeTab === 'downloads' ? 'opacity-100 pointer-events-auto z-10' : 'opacity-0 pointer-events-none z-0'
           }`}
+          aria-hidden={activeTab !== 'downloads'}
         >
-          <AnimatePresence mode="wait">
-            {activeTab === 'downloads' && (
-              <motion.div
-                key="tab-downloads"
-                initial={{ opacity: 0, x: dirSign * 12 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -dirSign * 12 }}
-                transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-              >
-                <DownloadsScreen />
-              </motion.div>
-            )}
-          </AnimatePresence>
+          <DownloadsScreen />
         </div>
 
         <div
-          className={`h-full w-full overflow-y-auto no-scrollbar pt-topbar-safe pb-nav-safe ${
-            activeTab === 'settings' ? 'block' : 'hidden'
+          className={`absolute inset-0 h-full w-full overflow-y-auto no-scrollbar pt-topbar-safe pb-nav-safe transition-opacity duration-150 ${
+            activeTab === 'settings' ? 'opacity-100 pointer-events-auto z-10' : 'opacity-0 pointer-events-none z-0'
           }`}
+          aria-hidden={activeTab !== 'settings'}
         >
-          <motion.div
-            initial={false}
-            animate={{ opacity: activeTab === 'settings' ? 1 : 0 }}
-            transition={{ duration: 0.18 }}
-          >
-            <SettingsScreen />
-          </motion.div>
+          <SettingsScreen />
         </div>
 
         {/* Dim overlay over root screen when a Settings Sub-Page is open */}

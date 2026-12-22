@@ -158,14 +158,23 @@ export interface StorageStats {
   engineVersion: string;
 }
 
+export interface InstalledAppInfo {
+  versionName: string;
+  versionCode: number;
+  packageId: string;
+}
+
 export interface ReleaseInfo {
   currentVersion: string;
   latestVersion: string;
+  tagName: string;
   hasUpdate: boolean;
   publishedAt: string;
   notesAr: string;
   notesEn: string;
   downloadUrl: string;
+  isDirectApk: boolean;
+  releasePageUrl: string;
 }
 
 export interface CookiesLoginResult {

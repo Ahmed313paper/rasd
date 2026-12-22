@@ -203,7 +203,6 @@ export const ShareSheet: React.FC = () => {
             style={{
               backgroundColor: 'var(--card)',
               borderTop: '1px solid var(--border-strong)',
-              boxShadow: '0 -12px 48px rgba(0, 0, 0, 0.45)',
             }}
             role="dialog"
             aria-modal="true"

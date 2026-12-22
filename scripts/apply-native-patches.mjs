@@ -5,9 +5,11 @@
  * Run after every `npx cap sync android`:
  *   node scripts/apply-native-patches.mjs
  *
- * Safely copies Kotlin sources and resource additions from `native-android/`
- * into `android/app/src/main/`, and prints a concise audit report for any
- * AndroidManifest.xml or build.gradle entries that still need attention.
+ * Permanently applies all source-of-truth native patches:
+ * 1. Copies Kotlin sources from `native-android/` and removes conflicting `.java` stubs (e.g. MainActivity.java).
+ * 2. Replaces Capacitor default launcher icons & blue-X splash with RASID `#E5BC8A` adaptive icon & OLED `#000000` splash.
+ * 3. Merges `AndroidManifest.additions.xml` (permissions, `<queries>`, `ShareReceiverActivity`, `CookiesLoginActivity`, `RasidDownloadService`, `FileProvider`, `hardwareAccelerated`, `extractNativeLibs`).
+ * 4. Patches `android/app/build.gradle` with locked `applicationId`, deterministic `versionCode`/`versionName`, persistent env-driven `signingConfigs.rasid` on BOTH `debug` and `release`, `arm64-v8a` ABI filter, `useLegacyPackaging`, and `youtubedl-android` (`0.18.1`).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,13 +20,44 @@ const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 
 const nativeSrcDir = path.join(rootDir, 'native-android', 'app', 'src', 'main', 'java');
-const nativeStylesFile = path.join(rootDir, 'native-android', 'res', 'values', 'styles.additions.xml');
+const nativeResDir = path.join(rootDir, 'native-android', 'res');
 const androidDir = path.join(rootDir, 'android');
 const androidMainDir = path.join(androidDir, 'app', 'src', 'main');
 const androidJavaDir = path.join(androidMainDir, 'java');
-const androidValuesDir = path.join(androidMainDir, 'res', 'values');
+const androidResDir = path.join(androidMainDir, 'res');
 
-function copyRecursive(src, dest) {
+function parseVersion(raw) {
+  const m = String(raw || '').match(/(\d+)\.(\d+)(?:\.(\d+))?/);
+  if (!m) return { major: 1, minor: 0, patch: 0 };
+  return {
+    major: Number.parseInt(m[1], 10),
+    minor: Number.parseInt(m[2], 10),
+    patch: m[3] !== undefined ? Number.parseInt(m[3], 10) : 0,
+  };
+}
+
+function resolveAppVersion() {
+  let pkgVersion = '1.0.0';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+    if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) {
+      pkgVersion = pkg.version.trim();
+    }
+  } catch {
+    // ignore
+  }
+  const envName = (process.env.APP_VERSION_NAME || '').trim();
+  const parsed = parseVersion(envName || pkgVersion);
+  const versionName = `${parsed.major}.${parsed.minor}.${parsed.patch}`;
+  const envCode = Number.parseInt(process.env.APP_VERSION_CODE || '', 10);
+  const versionCode =
+    Number.isFinite(envCode) && envCode > 0
+      ? envCode
+      : parsed.major * 10000 + parsed.minor * 100 + parsed.patch;
+  return { versionName, versionCode };
+}
+
+function copyKotlinRecursive(src, dest) {
   let count = 0;
   if (!fs.existsSync(src)) return count;
   fs.mkdirSync(dest, { recursive: true });
@@ -33,7 +66,7 @@ function copyRecursive(src, dest) {
     const srcPath = path.join(src, entry.name);
     const destPath = path.join(dest, entry.name);
     if (entry.isDirectory()) {
-      count += copyRecursive(srcPath, destPath);
+      count += copyKotlinRecursive(srcPath, destPath);
     } else {
       fs.copyFileSync(srcPath, destPath);
       if (entry.name.endsWith('.kt')) {
@@ -49,72 +82,295 @@ function copyRecursive(src, dest) {
   return count;
 }
 
+function copyResourceFile(relSrc, relDest) {
+  const src = path.join(nativeResDir, relSrc);
+  const dest = path.join(androidResDir, relDest);
+  if (!fs.existsSync(src)) return false;
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.copyFileSync(src, dest);
+  return true;
+}
+
+function cleanCapacitorDefaultSplashes() {
+  if (!fs.existsSync(androidResDir)) return 0;
+  let removed = 0;
+  for (const entry of fs.readdirSync(androidResDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    if (entry.name.startsWith('drawable')) {
+      const splashPng = path.join(androidResDir, entry.name, 'splash.png');
+      if (fs.existsSync(splashPng)) {
+        fs.unlinkSync(splashPng);
+        removed += 1;
+      }
+    }
+    if (entry.name.startsWith('mipmap-') && entry.name !== 'mipmap-anydpi-v26') {
+      for (const fname of ['ic_launcher_foreground.png', 'ic_launcher_background.png']) {
+        const target = path.join(androidResDir, entry.name, fname);
+        if (fs.existsSync(target)) {
+          fs.unlinkSync(target);
+          removed += 1;
+        }
+      }
+    }
+  }
+  return removed;
+}
+
+function patchStylesXml() {
+  const stylesPath = path.join(androidResDir, 'values', 'styles.xml');
+  if (!fs.existsSync(stylesPath)) return;
+  let xml = fs.readFileSync(stylesPath, 'utf8');
+  const darkLaunchStyle = `    <style name="AppTheme.NoActionBarLaunch" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:background">#000000</item>
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>`;
+
+  if (/<style\s+name="AppTheme\.NoActionBarLaunch"[\s\S]*?<\/style>/.test(xml)) {
+    xml = xml.replace(/<style\s+name="AppTheme\.NoActionBarLaunch"[\s\S]*?<\/style>/, darkLaunchStyle);
+  } else if (xml.includes('</resources>')) {
+    xml = xml.replace('</resources>', `${darkLaunchStyle}\n</resources>`);
+  }
+  fs.writeFileSync(stylesPath, xml, 'utf8');
+}
+
+function patchAndroidManifest() {
+  const manifestPath = path.join(androidMainDir, 'AndroidManifest.xml');
+  if (!fs.existsSync(manifestPath)) return;
+
+  let xml = fs.readFileSync(manifestPath, 'utf8');
+
+  // 1. Permissions
+  const requiredPermissions = [
+    'android.permission.INTERNET',
+    'android.permission.ACCESS_NETWORK_STATE',
+    'android.permission.FOREGROUND_SERVICE',
+    'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
+    'android.permission.POST_NOTIFICATIONS',
+    'android.permission.WAKE_LOCK',
+    'android.permission.VIBRATE',
+    'android.permission.MANAGE_EXTERNAL_STORAGE',
+    'android.permission.READ_MEDIA_VIDEO',
+    'android.permission.READ_MEDIA_AUDIO',
+    'android.permission.READ_MEDIA_IMAGES',
+  ];
+  const missingPerms = requiredPermissions.filter((p) => !xml.includes(`android:name="${p}"`));
+  if (missingPerms.length > 0 && xml.includes('<application')) {
+    const permBlock = missingPerms
+      .map((p) => `    <uses-permission android:name="${p}" />`)
+      .join('\n');
+    xml = xml.replace('<application', `${permBlock}\n\n    <application`);
+  }
+
+  // 2. <queries> for MADA and video/audio players (Android 11+)
+  if (!xml.includes('<queries>') && xml.includes('<application')) {
+    const queriesBlock = `    <queries>
+        <package android:name="app.mirva.mada" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="video/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="audio/*" />
+        </intent>
+    </queries>`;
+    xml = xml.replace('<application', `${queriesBlock}\n\n    <application`);
+  }
+
+  // 3. <application> attributes: hardwareAccelerated & extractNativeLibs
+  xml = xml.replace(/<application\b([^>]*)>/, (full, attrs) => {
+    let nextAttrs = attrs;
+    if (!nextAttrs.includes('android:hardwareAccelerated=')) {
+      nextAttrs += '\n        android:hardwareAccelerated="true"';
+    }
+    if (!nextAttrs.includes('android:extractNativeLibs=')) {
+      nextAttrs += '\n        android:extractNativeLibs="true"';
+    }
+    return `<application${nextAttrs}>`;
+  });
+
+  // 4. Activities & Services inside <application>
+  const appAdditions = [];
+  if (!xml.includes('ShareReceiverActivity')) {
+    appAdditions.push(`        <activity
+            android:name=".ShareReceiverActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Rasid.ShareTranslucent"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>`);
+  }
+
+  if (!xml.includes('CookiesLoginActivity')) {
+    appAdditions.push(`        <activity
+            android:name=".CookiesLoginActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Rasid.LaunchDark"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize" />`);
+  }
+
+  if (!xml.includes('RasidDownloadService')) {
+    appAdditions.push(`        <service
+            android:name=".RasidDownloadService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />`);
+  }
+
+  if (!xml.includes('androidx.core.content.FileProvider')) {
+    appAdditions.push(`        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="\${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>`);
+  }
+
+  if (appAdditions.length > 0 && xml.includes('</application>')) {
+    xml = xml.replace('</application>', `${appAdditions.join('\n\n')}\n    </application>`);
+  }
+
+  fs.writeFileSync(manifestPath, xml, 'utf8');
+  console.log('[rasid-patch] Merged AndroidManifest.xml (permissions, queries, ShareReceiverActivity, FileProvider, service).');
+}
+
+function patchAppBuildGradle() {
+  const gradlePath = path.join(androidDir, 'app', 'build.gradle');
+  if (!fs.existsSync(gradlePath)) return;
+
+  const { versionName, versionCode } = resolveAppVersion();
+  let content = fs.readFileSync(gradlePath, 'utf8');
+
+  // Lock applicationId
+  content = content.replace(/applicationId\s+["'][^"']+["']/, 'applicationId "app.mirva.rasid"');
+
+  // Inject deterministic monotonic versionCode & versionName
+  content = content.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
+  content = content.replace(/versionName\s+["'][^"']+["']/, `versionName "${versionName}"`);
+
+  // Add arm64-v8a ABI filter inside defaultConfig
+  if (!content.includes('arm64-v8a')) {
+    content = content.replace(
+      /(defaultConfig\s*\{)/,
+      `$1\n        ndk {\n            abiFilters "arm64-v8a"\n        }`
+    );
+  }
+
+  // Add packaging jniLibs.useLegacyPackaging = true + persistent signingConfigs (debug & release)
+  if (!content.includes('RASID_PATCH_SIGNING_START')) {
+    const signingAndPackagingBlock = `
+    // RASID_PATCH_SIGNING_START
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    signingConfigs {
+        rasid {
+            def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+    // RASID_PATCH_SIGNING_END`;
+
+    content = content.replace(/(buildTypes\s*\{)/, `${signingAndPackagingBlock}\n\n    $1`);
+  }
+
+  // Wire signingConfigs.rasid to BOTH debug and release buildTypes when keystore env is set
+  // Also keep minifyEnabled false so R8 does not strip Capacitor @PluginMethod or youtubedl-android JNI classes
+  content = content.replace(/minifyEnabled\s+true/, 'minifyEnabled false');
+  if (!content.includes('RASID_BUILDTYPES_SIGNING')) {
+    content = content.replace(
+      /(buildTypes\s*\{[\s\S]*?release\s*\{)/,
+      `$1\n            // RASID_BUILDTYPES_SIGNING\n            if (System.getenv("ANDROID_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.rasid\n            }`
+    );
+    if (/buildTypes\s*\{[\s\S]*?debug\s*\{/.test(content)) {
+      content = content.replace(
+        /(buildTypes\s*\{[\s\S]*?debug\s*\{)/,
+        `$1\n            if (System.getenv("ANDROID_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.rasid\n            }`
+      );
+    } else {
+      content = content.replace(
+        /(buildTypes\s*\{)/,
+        `$1\n        debug {\n            if (System.getenv("ANDROID_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.rasid\n            }\n        }`
+      );
+    }
+  }
+
+  // Wire youtubedl-android (0.18.1) & Kotlin coroutines
+  if (!content.includes('io.github.junkfood02.youtubedl-android')) {
+    content = content.replace(
+      /(dependencies\s*\{)/,
+      `$1\n    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0"\n    implementation "io.github.junkfood02.youtubedl-android:library:0.18.1"\n    implementation "io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1"`
+    );
+  }
+
+  fs.writeFileSync(gradlePath, content, 'utf8');
+  console.log(`[rasid-patch] Patched app/build.gradle (v${versionName}, versionCode=${versionCode}, signingConfigs.rasid, arm64-v8a, youtubedl-android:0.18.1).`);
+}
+
 if (!fs.existsSync(androidDir)) {
   console.log('[rasid-patch] android/ directory does not exist yet. Run `npx cap add android` first.');
   process.exit(0);
 }
 
-// 1. Copy Kotlin sources
-const copiedCount = copyRecursive(nativeSrcDir, androidJavaDir);
+// 1. Copy Kotlin sources & remove conflicting Java stubs
+const copiedCount = copyKotlinRecursive(nativeSrcDir, androidJavaDir);
 console.log(`[rasid-patch] Synced ${copiedCount} Kotlin source file(s) into android/app/src/main/java.`);
 
-// 2. Copy styles additions as a dedicated resource file (non-destructive)
-if (fs.existsSync(nativeStylesFile)) {
-  fs.mkdirSync(androidValuesDir, { recursive: true });
-  const targetStyles = path.join(androidValuesDir, 'rasid_styles.xml');
-  fs.copyFileSync(nativeStylesFile, targetStyles);
-  console.log('[rasid-patch] Synced res/values/rasid_styles.xml.');
-}
+// 2. Sync RASID adaptive icons, dark splash, styles, and FileProvider paths
+const removedDefaults = cleanCapacitorDefaultSplashes();
+copyResourceFile('values/styles.additions.xml', 'values/rasid_styles.xml');
+copyResourceFile('values-v31/styles.xml', 'values-v31/styles.xml');
+copyResourceFile('drawable/ic_launcher_background.xml', 'drawable/ic_launcher_background.xml');
+copyResourceFile('drawable/ic_launcher_foreground.xml', 'drawable/ic_launcher_foreground.xml');
+copyResourceFile('drawable/splash.xml', 'drawable/splash.xml');
+copyResourceFile('mipmap-anydpi-v26/ic_launcher.xml', 'mipmap-anydpi-v26/ic_launcher.xml');
+copyResourceFile('mipmap-anydpi-v26/ic_launcher_round.xml', 'mipmap-anydpi-v26/ic_launcher_round.xml');
+copyResourceFile('xml/file_paths.xml', 'xml/file_paths.xml');
+patchStylesXml();
+console.log(`[rasid-patch] Synced RASID adaptive icons, dark splash, and file_paths.xml (removed ${removedDefaults} default Capacitor asset(s)).`);
 
-// 3. Audit AndroidManifest.xml
-const manifestPath = path.join(androidMainDir, 'AndroidManifest.xml');
-const requiredManifestMarkers = [
-  'ShareReceiverActivity',
-  'CookiesLoginActivity',
-  'RasidDownloadService',
-  'FOREGROUND_SERVICE_DATA_SYNC',
-  'MANAGE_EXTERNAL_STORAGE',
-  'POST_NOTIFICATIONS',
-  'VIBRATE',
-  'WAKE_LOCK',
-];
+// 3. Merge AndroidManifest.xml
+patchAndroidManifest();
 
-if (fs.existsSync(manifestPath)) {
-  const manifestContent = fs.readFileSync(manifestPath, 'utf8');
-  const missing = requiredManifestMarkers.filter((m) => !manifestContent.includes(m));
-  if (missing.length > 0) {
-    console.warn(
-      `[rasid-patch] Audit: AndroidManifest.xml is missing entries from native-android/AndroidManifest.additions.xml:\n  - ${missing.join('\n  - ')}`
-    );
-  } else {
-    console.log('[rasid-patch] Audit: AndroidManifest.xml contains all required RASID entries.');
-  }
-}
+// 4. Patch android/app/build.gradle
+patchAppBuildGradle();
 
-// 4. Audit android/app/build.gradle
-const gradlePath = path.join(androidDir, 'app', 'build.gradle');
-const gradleKtsPath = path.join(androidDir, 'app', 'build.gradle.kts');
-const activeGradle = fs.existsSync(gradlePath)
-  ? gradlePath
-  : fs.existsSync(gradleKtsPath)
-  ? gradleKtsPath
-  : null;
+// 5. Final Verification Checklist
+const manifestFinal = fs.existsSync(path.join(androidMainDir, 'AndroidManifest.xml'))
+  ? fs.readFileSync(path.join(androidMainDir, 'AndroidManifest.xml'), 'utf8')
+  : '';
+const gradleFinal = fs.existsSync(path.join(androidDir, 'app', 'build.gradle'))
+  ? fs.readFileSync(path.join(androidDir, 'app', 'build.gradle'), 'utf8')
+  : '';
+const hasDuplicateJava = fs.existsSync(
+  path.join(androidJavaDir, 'app', 'mirva', 'rasid', 'MainActivity.java')
+);
 
-if (activeGradle) {
-  const content = fs.readFileSync(activeGradle, 'utf8');
-  const checks = [
-    { key: 'arm64-v8a', label: 'ndk abiFilters "arm64-v8a"' },
-    { key: 'useLegacyPackaging', label: 'packaging jniLibs useLegacyPackaging = true' },
-    { key: 'youtubedl-android', label: 'youtubedl-android dependency (library + ffmpeg)' },
-  ];
-  const missing = checks.filter((c) => !content.includes(c.key));
-  if (missing.length > 0) {
-    console.warn(
-      `[rasid-patch] Audit: ${path.basename(activeGradle)} needs additions (see native-android/build.gradle.notes.md):\n  - ${missing.map((m) => m.label).join('\n  - ')}`
-    );
-  } else {
-    console.log(`[rasid-patch] Audit: ${path.basename(activeGradle)} includes all required RASID configuration.`);
-  }
-}
-
+console.log('[rasid-patch] Checklist:');
+console.log(`  - Signing config in build.gradle: ${gradleFinal.includes('signingConfigs') && gradleFinal.includes('ANDROID_KEYSTORE_PATH') ? 'OK' : 'MISSING'}`);
+console.log(`  - ACTION_SEND + ShareReceiverActivity (exported=true): ${manifestFinal.includes('android.intent.action.SEND') && manifestFinal.includes('ShareReceiverActivity') ? 'OK' : 'MISSING'}`);
+console.log(`  - FileProvider + <queries>: ${manifestFinal.includes('FileProvider') && manifestFinal.includes('<queries>') ? 'OK' : 'MISSING'}`);
+console.log(`  - Adaptive icon XML synced & no MainActivity.java: ${fs.existsSync(path.join(androidResDir, 'mipmap-anydpi-v26', 'ic_launcher.xml')) && !hasDuplicateJava ? 'OK' : 'MISSING'}`);
+console.log(`  - youtubedl-android + arm64-v8a: ${gradleFinal.includes('youtubedl-android') && gradleFinal.includes('arm64-v8a') ? 'OK' : 'MISSING'}`);
 console.log('[rasid-patch] Done.');

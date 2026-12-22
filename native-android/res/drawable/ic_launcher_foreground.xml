@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Official RASID radar-arrow adaptive icon foreground (white on #E5BC8A).
+  Centered within the 108dp adaptive safe zone (60dp inner inset).
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="24"
+        android:translateY="24"
+        android:scaleX="0.5"
+        android:scaleY="0.5">
+        <!-- Outer right arc -->
+        <path
+            android:pathData="M93.5,32.5 C101,41.2 105.2,52.3 104.7,64.1 C104,80.7 93.4,95 78.3,100.8"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="6"
+            android:strokeLineCap="butt" />
+        <!-- Outer top-left radar arc -->
+        <path
+            android:pathData="M28.2,84.5 C19.6,74.8 15.2,61.8 16.5,48.2 C18.8,25.1 39.2,8.4 62.3,10.6 C73,11.6 82.6,16.4 89.6,23.8"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="6"
+            android:strokeLineCap="butt" />
+        <!-- Middle radar arc -->
+        <path
+            android:pathData="M36.5,72.5 C30.4,64.9 27.6,54.8 29.8,44.6 C32.9,30.2 46.2,20.5 60.8,22.1 C67.4,22.8 73.2,25.6 77.8,29.9"
+            android:strokeColor="#D9FFFFFF"
+            android:strokeWidth="5.2" />
+        <!-- Inner radar arc -->
+        <path
+            android:pathData="M46.2,63.5 C42.2,57.9 41.1,50.6 43.9,44 C47.5,35.6 56.6,31.1 65.5,33.4"
+            android:strokeColor="#D9FFFFFF"
+            android:strokeWidth="4.8" />
+        <!-- Diagonal radar sweep beam -->
+        <path
+            android:pathData="M60.2,51 L88,25.2"
+            android:strokeColor="#EBFFFFFF"
+            android:strokeWidth="3.6"
+            android:strokeLineCap="round" />
+        <!-- Faceted downward arrow -->
+        <path
+            android:pathData="M51,54 L60,63.5 V99 L38,74 H51 V54 Z"
+            android:fillColor="#FFFFFF" />
+        <path
+            android:pathData="M69,54 L60,63.5 V99 L82,74 H69 V54 Z"
+            android:fillColor="#E0FFFFFF" />
+        <!-- Pixel dissolve squares -->
+        <path android:pathData="M44,79 h5.5 v5.5 h-5.5 z" android:fillColor="#E6FFFFFF" />
+        <path android:pathData="M37,83 h5 v5 h-5 z" android:fillColor="#D1FFFFFF" />
+        <path android:pathData="M32,90 h6 v6 h-6 z" android:fillColor="#F2FFFFFF" />
+        <path android:pathData="M42,92 h4.5 v4.5 h-4.5 z" android:fillColor="#A6FFFFFF" />
+        <path android:pathData="M23,87 h4.5 v4.5 h-4.5 z" android:fillColor="#B8FFFFFF" />
+        <path android:pathData="M25,98 h5.2 v5.2 h-5.2 z" android:fillColor="#E0FFFFFF" />
+        <path android:pathData="M16,102 h4 v4 h-4 z" android:fillColor="#94FFFFFF" />
+    </group>
+</vector>

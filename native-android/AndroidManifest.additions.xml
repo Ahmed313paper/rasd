@@ -1,6 +1,6 @@
 <!--
-  RASID (راصد) — Merge into android/app/src/main/AndroidManifest.xml
-  after running `npx cap add android && npx cap sync android`.
+  RASID (راصد) — Merged idempotently into android/app/src/main/AndroidManifest.xml
+  by scripts/apply-native-patches.mjs after `npx cap sync android`.
 -->
 
 <!-- Required Permissions -->
@@ -16,10 +16,18 @@
 <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 
-<!--
-  Add android:extractNativeLibs="true" on <application> if required by the
-  resolved youtubedl-android version in Antigravity.
--->
+<!-- Package visibility queries (Android 11+ Open in MADA & media players) -->
+<queries>
+    <package android:name="app.mirva.mada" />
+    <intent>
+        <action android:name="android.intent.action.VIEW" />
+        <data android:mimeType="video/*" />
+    </intent>
+    <intent>
+        <action android:name="android.intent.action.VIEW" />
+        <data android:mimeType="audio/*" />
+    </intent>
+</queries>
 
 <!-- Translucent ShareReceiverActivity (ACTION_SEND -> ?mode=share overlay) -->
 <activity
@@ -35,17 +43,6 @@
         <category android:name="android.intent.category.DEFAULT" />
         <data android:mimeType="text/plain" />
     </intent-filter>
-    <!--
-      Optional ACTION_VIEW deep-link handler for direct URL clicks:
-      <intent-filter>
-          <action android:name="android.intent.action.VIEW" />
-          <category android:name="android.intent.category.DEFAULT" />
-          <category android:name="android.intent.category.BROWSABLE" />
-          <data android:scheme="https" android:host="youtu.be" />
-          <data android:scheme="https" android:host="www.youtube.com" />
-          <data android:scheme="https" android:host="www.instagram.com" />
-      </intent-filter>
-    -->
 </activity>
 
 <!-- On-demand local Cookies Login Activity (Settings only) -->

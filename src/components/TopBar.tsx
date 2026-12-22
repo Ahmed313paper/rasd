@@ -12,14 +12,12 @@ export const TopBar: React.FC<TopBarProps> = ({ hidden }) => {
 
   return (
     <header
-      className={`fixed top-0 inset-x-0 z-40 transition-transform duration-250 ease-out pt-safe ${
+      className={`fixed top-0 inset-x-0 z-40 transition-transform duration-150 ease-out pt-safe ${
         hidden ? '-translate-y-full pointer-events-none' : 'translate-y-0'
       }`}
       style={{
-        backgroundColor: 'var(--surface-glass)',
+        backgroundColor: 'var(--bg-elevated)',
         borderBottom: '1px solid var(--border)',
-        backdropFilter: 'blur(16px)',
-        WebkitBackdropFilter: 'blur(16px)',
       }}
       aria-hidden={hidden}
     >

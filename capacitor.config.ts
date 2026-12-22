@@ -23,10 +23,9 @@ const config = {
   },
   plugins: {
     SplashScreen: {
-      // Disabled native hold so Android never shows a double splash screen
-      // before our custom 1.5s React SplashScreen.tsx choreography.
+      // Hold pure black native splash until React paints 2 rAF ticks, then hide smoothly
       launchShowDuration: 0,
-      launchAutoHide: true,
+      launchAutoHide: false,
       backgroundColor: '#000000',
       showSpinner: false,
     },

@@ -9,7 +9,7 @@ interface BottomTabBarProps {
 }
 
 export const BottomTabBar: React.FC<BottomTabBarProps> = ({ hidden }) => {
-  const { activeTab, setActiveTab, t, downloads } = useRasidStore();
+  const { activeTab, setActiveTab, t, downloads, hasUpdate } = useRasidStore();
 
   const activeCount = downloads.filter(
     (d) => d.status === 'downloading' || d.status === 'queued' || d.status === 'muxing'
@@ -31,14 +31,12 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({ hidden }) => {
 
   return (
     <nav
-      className={`fixed bottom-0 inset-x-0 z-40 transition-transform duration-250 ease-out pb-safe ${
+      className={`fixed bottom-0 inset-x-0 z-40 transition-transform duration-150 ease-out pb-safe ${
         hidden ? 'translate-y-full pointer-events-none' : 'translate-y-0'
       }`}
       style={{
-        backgroundColor: 'var(--surface-glass)',
+        backgroundColor: 'var(--bg-elevated)',
         borderTop: '1px solid var(--border)',
-        backdropFilter: 'blur(18px)',
-        WebkitBackdropFilter: 'blur(18px)',
       }}
       aria-label="Primary navigation"
       aria-hidden={hidden}
@@ -67,6 +65,15 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({ hidden }) => {
               )}
               <span className="relative z-10 flex items-center justify-center">
                 <Icon className="w-5 h-5" />
+                {id === 'settings' && hasUpdate && (
+                  <span
+                    className="absolute -top-0.5 -end-1.5 w-2 h-2 rounded-full"
+                    style={{
+                      backgroundColor: isActive ? '#1A140F' : '#E5BC8A',
+                    }}
+                    aria-label="Update available"
+                  />
+                )}
                 {badge !== undefined && badge > 0 && (
                   <span
                     className="ms-1 text-[10px] font-bold leading-none tabular-nums"

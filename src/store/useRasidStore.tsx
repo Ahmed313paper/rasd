@@ -1,13 +1,23 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Keyboard } from '@capacitor/keyboard';
+import { APP_PACKAGE_ID, APP_VERSION } from '../config/release';
 import { getTranslations, type Translations } from '../i18n/translations';
 import { useBackGuard } from '../hooks/useBackGuard';
-import { detectNativePlatform, isStandalonePwa, rasidBridge } from '../native/rasidBridge';
+import {
+  detectNativePlatform,
+  getInstalledAppInfo,
+  isStandalonePwa,
+  openExternalUrl,
+  rasidBridge,
+} from '../native/rasidBridge';
 import { DEFAULT_SETTINGS, buildDemoAnalysis, type DEMO_URLS } from '../native/sampleData';
 import type {
   AppSettings,
   DownloadItem,
   DownloadRequest,
+  InstalledAppInfo,
   MediaAnalysis,
+  ReleaseInfo,
   RootTab,
   SettingsSubPage,
   StorageStats,
@@ -15,8 +25,10 @@ import type {
   TrashItem,
 } from '../types/rasid';
 import { sanitizeLink } from '../utils/linkSanitizer';
+import { computeVersionCode } from '../utils/versionCompare';
 
 const SETTINGS_STORAGE_KEY = 'rasid.v1.settings';
+const DISMISSED_UPDATE_TAG_KEY = 'rasid.v1.dismissedUpdateTag';
 
 export type ActiveDialog =
   | { type: 'apk' }
@@ -81,6 +93,15 @@ interface RasidContextValue {
   triggerBack: () => void;
   exportSettingsJson: () => void;
   importSettingsJson: (jsonText: string) => boolean;
+  installedAppInfo: InstalledAppInfo;
+  releaseInfo: ReleaseInfo | null;
+  hasUpdate: boolean;
+  isCheckingUpdates: boolean;
+  checkForAppUpdates: (force?: boolean) => Promise<ReleaseInfo | null>;
+  isUpdateBannerDismissed: boolean;
+  dismissUpdateBanner: () => void;
+  openUpdateDownload: () => Promise<void>;
+  isKeyboardOpen: boolean;
 }
 
 const RasidContext = createContext<RasidContextValue | null>(null);
@@ -121,9 +142,25 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     totalDownloadedBytes: 0,
     tempPartsBytes: 0,
     tempPartsCount: 0,
-    freeDeviceBytes: 42.8 * 1024 * 1024 * 1024,
+    freeDeviceBytes: 0,
     engineVersion: DEFAULT_SETTINGS.ytDlpVersion,
   });
+  const [installedAppInfo, setInstalledAppInfo] = useState<InstalledAppInfo>({
+    versionName: APP_VERSION,
+    versionCode: computeVersionCode(APP_VERSION),
+    packageId: APP_PACKAGE_ID,
+  });
+  const [releaseInfo, setReleaseInfo] = useState<ReleaseInfo | null>(null);
+  const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
+  const [dismissedUpdateTag, setDismissedUpdateTag] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      return window.localStorage.getItem(DISMISSED_UPDATE_TAG_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
 
   const [activeAnalysis, setActiveAnalysis] = useState<MediaAnalysis | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -488,12 +525,148 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     showToast(tRef.current.toasts.engineUpdated(res.version), 'success');
   }, [refreshStorageStats, settings.ytDlpVersion, showToast, updateSettings]);
 
-  const openInMada = useCallback(
-    async (filePath: string) => {
-      await rasidBridge.openInMada(filePath);
-      showToast(tRef.current.toasts.openedInMada, 'accent');
+  const checkForAppUpdates = useCallback(
+    async (force = false): Promise<ReleaseInfo | null> => {
+      setIsCheckingUpdates(true);
+      try {
+        const appInfo = await getInstalledAppInfo();
+        setInstalledAppInfo(appInfo);
+        const info = await rasidBridge.checkAppUpdates(appInfo.versionName, force);
+        setReleaseInfo(info);
+        if (force) {
+          showToast(
+            info.hasUpdate
+              ? tRef.current.settings.about.updateAvailable
+              : tRef.current.settings.about.upToDate,
+            info.hasUpdate ? 'accent' : 'neutral'
+          );
+        }
+        return info;
+      } catch {
+        return null;
+      } finally {
+        setIsCheckingUpdates(false);
+      }
     },
     [showToast]
+  );
+
+  const dismissUpdateBanner = useCallback(() => {
+    if (!releaseInfo?.tagName) return;
+    setDismissedUpdateTag(releaseInfo.tagName);
+    try {
+      window.localStorage.setItem(DISMISSED_UPDATE_TAG_KEY, releaseInfo.tagName);
+    } catch {
+      // ignore storage errors
+    }
+  }, [releaseInfo?.tagName]);
+
+  const openUpdateDownload = useCallback(async () => {
+    if (!releaseInfo?.downloadUrl) return;
+    await openExternalUrl(releaseInfo.downloadUrl);
+  }, [releaseInfo?.downloadUrl]);
+
+  // Read real installed version + throttled startup background update check
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const info = await getInstalledAppInfo();
+      if (!active) return;
+      setInstalledAppInfo(info);
+      const release = await rasidBridge.checkAppUpdates(info.versionName, false).catch(() => null);
+      if (active && release) {
+        setReleaseInfo(release);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Soft keyboard detection: @capacitor/keyboard + visualViewport height drop > 150px
+  useEffect(() => {
+    let removeShow: (() => void) | null = null;
+    let removeHide: (() => void) | null = null;
+    const baseHeight = typeof window !== 'undefined' ? window.innerHeight : 0;
+
+    if (isNative) {
+      void Keyboard.addListener('keyboardWillShow', () => setIsKeyboardOpen(true))
+        .then((h) => {
+          removeShow = () => void h.remove();
+        })
+        .catch(() => {});
+      void Keyboard.addListener('keyboardDidShow', () => setIsKeyboardOpen(true)).catch(() => {});
+      void Keyboard.addListener('keyboardWillHide', () => setIsKeyboardOpen(false))
+        .then((h) => {
+          removeHide = () => void h.remove();
+        })
+        .catch(() => {});
+      void Keyboard.addListener('keyboardDidHide', () => setIsKeyboardOpen(false)).catch(() => {});
+    }
+
+    const handleViewportResize = () => {
+      const vv = window.visualViewport;
+      if (!vv) return;
+      const drop = Math.max(baseHeight, window.innerHeight) - vv.height;
+      setIsKeyboardOpen(drop > 150);
+    };
+
+    const handleFocusIn = (e: FocusEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+        if (window.visualViewport) {
+          const drop = Math.max(baseHeight, window.innerHeight) - window.visualViewport.height;
+          if (drop > 150) setIsKeyboardOpen(true);
+        }
+      }
+    };
+
+    const handleFocusOut = () => {
+      window.setTimeout(() => {
+        const active = document.activeElement;
+        if (!active || (active.tagName !== 'INPUT' && active.tagName !== 'TEXTAREA')) {
+          setIsKeyboardOpen(false);
+        }
+      }, 80);
+    };
+
+    window.visualViewport?.addEventListener('resize', handleViewportResize);
+    window.addEventListener('focusin', handleFocusIn);
+    window.addEventListener('focusout', handleFocusOut);
+
+    return () => {
+      removeShow?.();
+      removeHide?.();
+      window.visualViewport?.removeEventListener('resize', handleViewportResize);
+      window.removeEventListener('focusin', handleFocusIn);
+      window.removeEventListener('focusout', handleFocusOut);
+    };
+  }, [isNative]);
+
+  const openInMada = useCallback(
+    async (filePath: string) => {
+      try {
+        const opened = await rasidBridge.openInMada(filePath);
+        if (opened) {
+          showToast(tRef.current.toasts.openedInMada, 'accent');
+        } else {
+          showToast(
+            settings.language === 'ar'
+              ? 'تعذّر فتح الملف — تأكد من وجوده على الجهاز'
+              : 'Could not open file — verify it exists on device',
+            'danger'
+          );
+        }
+      } catch {
+        showToast(
+          settings.language === 'ar'
+            ? 'الملف غير موجود على الجهاز بعد'
+            : 'File not found on device yet',
+          'danger'
+        );
+      }
+    },
+    [settings.language, showToast]
   );
 
   const connectCookies = useCallback(
@@ -597,6 +770,11 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     onExitHint: () => showToast(tRef.current.toasts.exitHint, 'neutral'),
   });
 
+  const hasUpdate = Boolean(releaseInfo?.hasUpdate);
+  const isUpdateBannerDismissed = Boolean(
+    releaseInfo?.tagName && dismissedUpdateTag === releaseInfo.tagName
+  );
+
   const value = useMemo<RasidContextValue>(
     () => ({
       settings,
@@ -647,6 +825,15 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       triggerBack,
       exportSettingsJson,
       importSettingsJson,
+      installedAppInfo,
+      releaseInfo,
+      hasUpdate,
+      isCheckingUpdates,
+      checkForAppUpdates,
+      isUpdateBannerDismissed,
+      dismissUpdateBanner,
+      openUpdateDownload,
+      isKeyboardOpen,
     }),
     [
       activeAnalysis,
@@ -656,6 +843,7 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       batchPause,
       batchResume,
       cancelDownload,
+      checkForAppUpdates,
       cleanTempParts,
       closeDialog,
       closeSettingsSubPage,
@@ -663,23 +851,31 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       connectCookies,
       cycleTheme,
       deleteItems,
+      dismissUpdateBanner,
       downloads,
       emptyTrash,
       enterMultiSelect,
       exitMultiSelect,
       exportSettingsJson,
+      hasUpdate,
       importSettingsJson,
+      installedAppInfo,
       isAnalyzing,
+      isCheckingUpdates,
+      isKeyboardOpen,
       isNative,
       isRTL,
       isStandalone,
+      isUpdateBannerDismissed,
       lastSanitizeInfo,
       openDemoSheet,
       openDialog,
       openInMada,
       openSettingsSubPage,
+      openUpdateDownload,
       pauseDownload,
       refreshStorageStats,
+      releaseInfo,
       restoreItems,
       resumeDownload,
       selectedIds,

@@ -5,6 +5,8 @@ on:
     branches:
       - main
     tags:
+      - 'rasd-v*'
+      - 'rasid-v*'
       - 'v*'
   pull_request:
     branches:
@@ -37,6 +39,38 @@ jobs:
       - name: Run unit tests
         run: npx tsx --test src/utils/rasidLogic.test.ts
 
+      - name: Resolve versionName and monotonic versionCode
+        id: ver
+        run: |
+          node -e '
+            const fs = require("fs");
+            const ref = process.env.GITHUB_REF || "";
+            const refName = process.env.GITHUB_REF_NAME || "main";
+            const isTag = /^refs\/tags\/(rasd-v|rasid-v|v)/.test(ref);
+            let raw = "";
+            if (isTag) {
+              raw = refName;
+            } else {
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              raw = pkg.version || "1.0.0";
+            }
+            const m = raw.match(/v?(\d+)\.(\d+)(?:\.(\d+))?/i);
+            const major = m ? parseInt(m[1], 10) : 1;
+            const minor = m ? parseInt(m[2], 10) : 0;
+            const patch = m && m[3] !== undefined ? parseInt(m[3], 10) : 0;
+            const versionName = `${major}.${minor}.${patch}`;
+            const versionCode = major * 10000 + minor * 100 + patch;
+            const apkFilename = isTag ? `${refName}.apk` : `rasid-${refName}.apk`;
+            const out = [
+              `is_release_tag=${isTag}`,
+              `version_name=${versionName}`,
+              `version_code=${versionCode}`,
+              `apk_filename=${apkFilename}`
+            ].join("\n") + "\n";
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+            console.log(`Resolved: is_release_tag=${isTag}, versionName=${versionName}, versionCode=${versionCode}, apkFilename=${apkFilename}`);
+          '
+
       - name: Build production web bundle
         env:
           VITE_GITHUB_REPO: ${{ github.repository }}
@@ -51,7 +85,35 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
+      - name: Decode persistent signing keystore
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IS_RELEASE_TAG: ${{ steps.ver.outputs.is_release_tag }}
+        run: |
+          KEYSTORE_PATH="$RUNNER_TEMP/rasid-release.jks"
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+            echo "Decoded persistent signing keystore to $KEYSTORE_PATH"
+          else
+            if [ "$IS_RELEASE_TAG" = "true" ]; then
+              echo "::error::Release tag build requires ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD secrets."
+              exit 1
+            fi
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "path=" >> "$GITHUB_OUTPUT"
+            echo "No signing secrets configured; building unsigned/default-debug APK for non-tag run."
+          fi
+
       - name: Ensure Android project exists & sync Capacitor
+        env:
+          APP_VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.ver.outputs.version_code }}
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -59,31 +121,44 @@ jobs:
           npx cap sync android
           node scripts/apply-native-patches.mjs
 
-      - name: Decode optional release keystore
-        id: keystore
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > android/app/rasid-release.jks
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build arm64-v8a Debug APK
+      - name: Build arm64-v8a APK
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IS_RELEASE_TAG: ${{ steps.ver.outputs.is_release_tag }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          if [ "$IS_RELEASE_TAG" = "true" ]; then
+            ./gradlew assembleRelease --no-daemon
+          else
+            ./gradlew assembleDebug --no-daemon
+          fi
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/rasid-release.jks"
 
       - name: Collect APK artifact
+        env:
+          IS_RELEASE_TAG: ${{ steps.ver.outputs.is_release_tag }}
+          APK_FILENAME: ${{ steps.ver.outputs.apk_filename }}
         run: |
           mkdir -p dist-apk
-          APK_PATH=$(find android/app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          if [ "$IS_RELEASE_TAG" = "true" ]; then
+            APK_PATH=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          else
+            APK_PATH=$(find android/app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          fi
+          if [ -z "$APK_PATH" ]; then
+            echo "::error::No APK found after Gradle build"
+            exit 1
+          fi
           echo "Found APK: $APK_PATH"
-          cp "$APK_PATH" "dist-apk/rasid-${GITHUB_REF_NAME}.apk"
+          cp "$APK_PATH" "dist-apk/${APK_FILENAME}"
+          ls -lh "dist-apk/${APK_FILENAME}"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
@@ -93,7 +168,7 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.ver.outputs.is_release_tag == 'true'
         uses: softprops/action-gh-release@v3
         with:
           files: dist-apk/*.apk

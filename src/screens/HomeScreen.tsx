@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { MediaThumb } from '../components/MediaThumb';
 import { RasidLogoMark } from '../components/RasidIcons';
+import { UpdateBanner } from '../components/UpdateBanner';
+import { readClipboardText } from '../native/rasidBridge';
 import { useRasidStore } from '../store/useRasidStore';
 import { sanitizeLink } from '../utils/linkSanitizer';
 import { formatBytes } from '../utils/selectionLogic';
@@ -51,9 +53,11 @@ export const HomeScreen: React.FC = () => {
 
   const handlePaste = async () => {
     try {
-      const text = await navigator.clipboard.readText();
+      const text = await readClipboardText();
       if (text && text.trim()) {
-        setUrlInput(text.trim());
+        const trimmed = text.trim();
+        const sanitized = sanitizeLink(trimmed);
+        setUrlInput(sanitized.isValid ? sanitized.cleanUrl : trimmed);
         showToast(t.toasts.pasted, 'neutral');
       } else {
         showToast(t.toasts.pasteFailed, 'danger');
@@ -73,6 +77,9 @@ export const HomeScreen: React.FC = () => {
   return (
     <div className="relative min-h-full rasid-grid-bg">
       <div className="mx-auto max-w-2xl px-4 pt-6 pb-8 space-y-6">
+        {/* Top Dismissible Update Banner (when a newer GitHub Release exists) */}
+        <UpdateBanner />
+
         {/* Compact Smart Web Download Banner (Web preview mode only) */}
         {!isNative && !isStandalone && (
           <button
@@ -148,10 +155,9 @@ export const HomeScreen: React.FC = () => {
             )}
 
             <div
-              className="relative z-10 w-20 h-20 rounded-[24px] flex items-center justify-center shadow-lg"
+              className="relative z-10 w-20 h-20 rounded-[24px] flex items-center justify-center"
               style={{
                 backgroundColor: '#E5BC8A',
-                boxShadow: '0 10px 30px rgba(229, 188, 138, 0.22)',
               }}
             >
               <RasidLogoMark className="w-13 h-13" color="#FFFFFF" accentOpacity={0.85} />
@@ -198,6 +204,7 @@ export const HomeScreen: React.FC = () => {
                 spellCheck={false}
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
+                onContextMenu={(e) => e.stopPropagation()}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();

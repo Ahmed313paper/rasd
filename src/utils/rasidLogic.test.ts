@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 import { sanitizeLink } from './linkSanitizer';
 import { parseCaptions, deduplicateRollingCues, convertToCleanLrc, convertToCleanSrt } from './lyricsCleaner';
 import { computeSelectionActions, buildTargetPath, formatBytes, formatDuration } from './selectionLogic';
+import {
+  compareSemVer,
+  computeVersionCode,
+  extractApkDownloadUrl,
+  isNewerVersion,
+  normalizeVersionString,
+  parseSemVer,
+} from './versionCompare';
 
 test('linkSanitizer removes YouTube and Instagram tracking params while preserving video id', () => {
   const yt = sanitizeLink('https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abc123&utm_source=share&feature=youtu.be');
@@ -121,4 +129,45 @@ test('selectionLogic helpers build paths and format sizes and durations', () => 
   assert.equal(formatBytes(1024 * 1024 * 42.5), '42.5 MB');
   assert.equal(formatDuration(185), '03:05');
   assert.equal(formatDuration(3725), '1:02:05');
+});
+
+test('versionCompare parses rasd/rasid/v tags, compares SemVer numerically, and computes monotonic versionCode', () => {
+  assert.deepEqual(parseSemVer('rasd-v1.0'), [1, 0, 0]);
+  assert.deepEqual(parseSemVer('rasd-v1.0.1'), [1, 0, 1]);
+  assert.deepEqual(parseSemVer('rasid-v1.1'), [1, 1, 0]);
+  assert.deepEqual(parseSemVer('v2.0.0'), [2, 0, 0]);
+  assert.equal(normalizeVersionString('rasd-v1.0'), '1.0.0');
+
+  assert.equal(isNewerVersion('rasd-v1.0.1', 'rasd-v1.0'), true);
+  assert.equal(isNewerVersion('rasd-v1.1', 'rasd-v1.0.1'), true);
+  assert.equal(isNewerVersion('v2.0.0', 'rasd-v1.1'), true);
+  assert.equal(compareSemVer('rasd-v1.0', '1.0.0'), 0);
+  assert.equal(isNewerVersion('rasd-v1.0', '1.0.0'), false);
+  assert.equal(isNewerVersion('rasd-v1.0', '1.0.1'), false);
+  assert.equal(isNewerVersion('rasd-v1.0.1', 'v2.0.0'), false);
+
+  assert.equal(computeVersionCode('rasd-v1.0'), 10000);
+  assert.equal(computeVersionCode('rasd-v1.0.1'), 10001);
+  assert.equal(computeVersionCode('rasd-v1.1'), 10100);
+  assert.equal(computeVersionCode('v2.0.0'), 20000);
+
+  const direct = extractApkDownloadUrl(
+    {
+      html_url: 'https://github.com/Ahmed313paper/rasd/releases/tag/rasd-v1.1',
+      assets: [
+        { name: 'checksums.txt', browser_download_url: 'https://example.com/checksums.txt' },
+        { name: 'rasd-v1.1.apk', browser_download_url: 'https://example.com/rasd-v1.1.apk' },
+      ],
+    },
+    'https://github.com/Ahmed313paper/rasd/releases/latest'
+  );
+  assert.equal(direct.isDirectApk, true);
+  assert.equal(direct.url, 'https://example.com/rasd-v1.1.apk');
+
+  const fallback = extractApkDownloadUrl(
+    { html_url: 'https://github.com/Ahmed313paper/rasd/releases/tag/rasd-v1.1', assets: [] },
+    'https://github.com/Ahmed313paper/rasd/releases/latest'
+  );
+  assert.equal(fallback.isDirectApk, false);
+  assert.equal(fallback.url, 'https://github.com/Ahmed313paper/rasd/releases/tag/rasd-v1.1');
 });

@@ -14,10 +14,9 @@ import {
   Upload,
 } from 'lucide-react';
 import { MediaThumb } from '../components/MediaThumb';
-import { MirvaLeafMark } from '../components/RasidIcons';
-import { rasidBridge } from '../native/rasidBridge';
+import { MirvaLeafMark, RasidLogoMark } from '../components/RasidIcons';
 import { useRasidStore } from '../store/useRasidStore';
-import type { DefaultResolution, LanguageMode, ReleaseInfo, ThemeMode } from '../types/rasid';
+import type { DefaultResolution, LanguageMode, ThemeMode } from '../types/rasid';
 import { formatBytes, formatTrashRemaining } from '../utils/selectionLogic';
 
 const PRESET_PATHS = [
@@ -86,11 +85,15 @@ export const SettingsSubPages: React.FC = () => {
     exportSettingsJson,
     importSettingsJson,
     showToast,
+    installedAppInfo,
+    releaseInfo,
+    hasUpdate,
+    isCheckingUpdates,
+    checkForAppUpdates,
+    openUpdateDownload,
   } = useRasidStore();
 
   const [checkingEngine, setCheckingEngine] = useState(false);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [releaseInfo, setReleaseInfo] = useState<ReleaseInfo | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const dirSign = isRTL ? -1 : 1;
@@ -119,14 +122,7 @@ export const SettingsSubPages: React.FC = () => {
   };
 
   const handleCheckAppUpdate = async () => {
-    setCheckingUpdate(true);
-    try {
-      const info = await rasidBridge.checkAppUpdates('v1.0.0');
-      setReleaseInfo(info);
-      showToast(info.hasUpdate ? t.settings.about.updateAvailable : t.settings.about.upToDate, 'accent');
-    } finally {
-      setCheckingUpdate(false);
-    }
+    await checkForAppUpdates(true);
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -147,7 +143,7 @@ export const SettingsSubPages: React.FC = () => {
           initial={{ x: `${dirSign * 100}%` }}
           animate={{ x: 0 }}
           exit={{ x: `${dirSign * 100}%` }}
-          transition={{ duration: 0.28, ease: [0.32, 0.72, 0, 1] }}
+          transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
           className="fixed inset-0 z-[60] flex flex-col overflow-hidden"
           style={{
             backgroundColor: 'var(--bg)',
@@ -160,10 +156,8 @@ export const SettingsSubPages: React.FC = () => {
           <header
             className="pt-safe shrink-0"
             style={{
-              backgroundColor: 'var(--surface-glass)',
+              backgroundColor: 'var(--bg-elevated)',
               borderBottom: '1px solid var(--border)',
-              backdropFilter: 'blur(16px)',
-              WebkitBackdropFilter: 'blur(16px)',
             }}
           >
             <div className="mx-auto max-w-2xl h-14 px-4 flex items-center justify-between gap-3">
@@ -707,33 +701,118 @@ export const SettingsSubPages: React.FC = () => {
               {/* 5. ABOUT & UPDATES */}
               {settingsSubPage === 'about' && (
                 <>
+                  {/* App Card */}
                   <div
-                    className="rounded-3xl p-5 text-center space-y-2.5"
+                    className="rounded-3xl p-5 space-y-4"
                     style={{ backgroundColor: 'var(--card)', border: '1px solid var(--border)' }}
                   >
-                    <div className="mx-auto w-14 h-14 rounded-2xl flex items-center justify-center" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                      <MirvaLeafMark className="w-9 h-9" />
+                    <div className="flex items-center gap-3.5">
+                      <div
+                        className="w-14 h-14 rounded-2xl flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: '#E5BC8A' }}
+                      >
+                        <RasidLogoMark className="w-9 h-9" color="#FFFFFF" accentOpacity={0.85} />
+                      </div>
+                      <div className="min-w-0">
+                        <h2 className="text-[19px] font-bold leading-tight" style={{ color: 'var(--text)' }}>
+                          راصد · RASID
+                        </h2>
+                        <p
+                          className="mt-1 text-[12.5px] font-medium"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {isRTL
+                            ? `تطبيق أندرويد أصلي · Capacitor APK v${installedAppInfo.versionName}`
+                            : `Native Android App · Capacitor APK v${installedAppInfo.versionName}`}
+                        </p>
+                      </div>
                     </div>
-                    <h2 className="text-[20px] font-bold" style={{ color: 'var(--text)' }}>
-                      راصد — RASID
-                    </h2>
-                    <p
-                      dir="ltr"
-                      className="text-[12.5px] font-mono-tech tabular-nums"
-                      style={{ color: 'var(--accent)' }}
+
+                    <button
+                      type="button"
+                      disabled={isCheckingUpdates}
+                      onClick={handleCheckAppUpdate}
+                      className="w-full min-h-[46px] rounded-xl flex items-center justify-center gap-2 text-[13.5px] font-bold cursor-pointer disabled:opacity-60 transition-transform active:scale-[0.98]"
+                      style={{ backgroundColor: '#E5BC8A', color: '#1A140F' }}
                     >
-                      v1.0.0 · MIRVA
-                    </p>
-                    <p
-                      className="text-[13px] leading-relaxed max-w-md mx-auto"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      {t.settings.about.ecosystemNote}
-                    </p>
+                      <RefreshCw className={`w-4 h-4 ${isCheckingUpdates ? 'animate-spin' : ''}`} />
+                      <span>
+                        {isCheckingUpdates
+                          ? t.settings.about.checking
+                          : isRTL
+                          ? 'فحص التحديثات الآن'
+                          : 'Check for updates now'}
+                      </span>
+                    </button>
+
+                    {releaseInfo && !hasUpdate && (
+                      <div
+                        className="rounded-xl px-3.5 py-2.5 text-[12.5px]"
+                        style={{
+                          backgroundColor: 'var(--bg-elevated)',
+                          color: 'var(--text-secondary)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <span className="font-semibold" style={{ color: 'var(--success)' }}>
+                          {t.settings.about.upToDate}
+                        </span>
+                        <span dir="ltr" className="ms-1.5 font-mono-tech text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                          (v{installedAppInfo.versionName})
+                        </span>
+                      </div>
+                    )}
                   </div>
 
+                  {/* Update Available Card */}
+                  {hasUpdate && releaseInfo && (
+                    <div
+                      className="rounded-2xl p-4 space-y-3"
+                      style={{
+                        backgroundColor: 'var(--card)',
+                        border: '1.5px solid #E5BC8A',
+                      }}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          dir="ltr"
+                          className="px-2 py-0.5 rounded-full text-[10.5px] font-bold tracking-wide"
+                          style={{ backgroundColor: '#E5BC8A', color: '#1A140F' }}
+                        >
+                          NEW
+                        </span>
+                        <span className="text-[14px] font-bold" style={{ color: 'var(--text)' }}>
+                          {isRTL
+                            ? `تحديث جديد متاح: ${releaseInfo.tagName}`
+                            : `New update available: ${releaseInfo.tagName}`}
+                        </span>
+                      </div>
+
+                      <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                        {isRTL ? releaseInfo.notesAr : releaseInfo.notesEn}
+                      </p>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void openUpdateDownload();
+                        }}
+                        className="w-full min-h-[46px] rounded-xl flex items-center justify-center gap-2 text-[13.5px] font-bold cursor-pointer transition-transform active:scale-[0.98]"
+                        style={{ backgroundColor: '#E5BC8A', color: '#1A140F' }}
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>
+                          {isRTL
+                            ? `تحديث التطبيق الآن (v${releaseInfo.latestVersion})`
+                            : `Update App Now (v${releaseInfo.latestVersion})`}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Repository & QR Share */}
                   <div
-                    className="rounded-2xl p-4 space-y-3"
+                    className="rounded-2xl p-4 space-y-2.5"
                     style={{ backgroundColor: 'var(--card)', border: '1px solid var(--border)' }}
                   >
                     <div className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>
@@ -746,55 +825,45 @@ export const SettingsSubPages: React.FC = () => {
                     >
                       {settings.githubRepoUrl}
                     </div>
-
                     <button
                       type="button"
-                      disabled={checkingUpdate}
-                      onClick={handleCheckAppUpdate}
-                      className="w-full min-h-[46px] rounded-xl flex items-center justify-center gap-2 text-[13.5px] font-bold cursor-pointer disabled:opacity-60"
-                      style={{ backgroundColor: '#E5BC8A', color: '#1A140F' }}
+                      onClick={() => openDialog({ type: 'qr' })}
+                      className="w-full min-h-[44px] rounded-xl flex items-center justify-center gap-2 text-[13px] font-bold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--bg-elevated)',
+                        color: 'var(--text)',
+                        border: '1px solid var(--border)',
+                      }}
                     >
-                      <RefreshCw className={`w-4 h-4 ${checkingUpdate ? 'animate-spin' : ''}`} />
-                      <span>
-                        {checkingUpdate
-                          ? t.settings.about.checking
-                          : t.settings.about.checkUpdates}
-                      </span>
+                      <QrCode className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      <span>{t.settings.about.shareQr}</span>
                     </button>
-
-                    {releaseInfo && (
-                      <div
-                        className="rounded-xl p-3 text-[12.5px]"
-                        style={{
-                          backgroundColor: 'var(--bg-elevated)',
-                          color: 'var(--text-secondary)',
-                          border: '1px solid var(--border)',
-                        }}
-                      >
-                        <div className="font-semibold mb-1" style={{ color: 'var(--success)' }}>
-                          {releaseInfo.latestVersion} ·{' '}
-                          {releaseInfo.hasUpdate
-                            ? t.settings.about.updateAvailable
-                            : t.settings.about.upToDate}
-                        </div>
-                        <p>{isRTL ? releaseInfo.notesAr : releaseInfo.notesEn}</p>
-                      </div>
-                    )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => openDialog({ type: 'qr' })}
-                    className="w-full min-h-[48px] rounded-2xl flex items-center justify-center gap-2 text-[13.5px] font-bold cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--card)',
-                      color: 'var(--text)',
-                      border: '1px solid var(--border)',
-                    }}
+                  {/* Ecosystem Footer Card */}
+                  <div
+                    className="rounded-2xl p-4 flex items-center gap-3.5"
+                    style={{ backgroundColor: 'var(--card)', border: '1px solid var(--border)' }}
                   >
-                    <QrCode className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                    <span>{t.settings.about.shareQr}</span>
-                  </button>
+                    <div
+                      className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0"
+                      style={{ backgroundColor: 'var(--bg-elevated)' }}
+                    >
+                      <MirvaLeafMark className="w-7 h-7" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[14px] font-bold" style={{ color: 'var(--text)' }}>
+                        MIRVA ميرفا
+                      </div>
+                      <div
+                        dir="ltr"
+                        className="mt-0.5 text-[11.5px] font-mono-tech tabular-nums truncate"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {installedAppInfo.packageId} • v{installedAppInfo.versionName} ({installedAppInfo.versionCode})
+                      </div>
+                    </div>
+                  </div>
                 </>
               )}
             </div>

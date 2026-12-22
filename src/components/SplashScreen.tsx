@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
+import { SplashScreen as CapacitorSplashScreen } from '@capacitor/splash-screen';
 import { motion, useReducedMotion } from 'framer-motion';
-import { rasidBridge } from '../native/rasidBridge';
+import { detectNativePlatform, rasidBridge } from '../native/rasidBridge';
 import { useRasidStore } from '../store/useRasidStore';
 
 const DISSOLVE_PIXELS = [
@@ -56,21 +57,41 @@ export const SplashScreen: React.FC = () => {
   }, [activeAnalysis, mounted]);
 
   useEffect(() => {
-    if (!mounted) return undefined;
-
-    if (prefersReducedMotion) {
-      const fadeTimer = window.setTimeout(() => setExiting(true), 60);
-      const unmountTimer = window.setTimeout(() => setMounted(false), 310);
-      return () => {
-        window.clearTimeout(fadeTimer);
-        window.clearTimeout(unmountTimer);
-      };
+    if (!mounted) {
+      if (detectNativePlatform()) {
+        void CapacitorSplashScreen.hide().catch(() => {});
+      }
+      return undefined;
     }
 
-    const exitTimer = window.setTimeout(() => setExiting(true), 1150);
-    const unmountTimer = window.setTimeout(() => setMounted(false), 1500);
+    let raf1 = 0;
+    let raf2 = 0;
+    let exitTimer = 0;
+    let unmountTimer = 0;
+
+    // Wait two animation frames so the dark RASID splash is truly painted before
+    // dismissing the native Android splash and starting the 1500ms choreography timer.
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        if (detectNativePlatform()) {
+          void CapacitorSplashScreen.hide().catch(() => {});
+        }
+
+        if (prefersReducedMotion) {
+          exitTimer = window.setTimeout(() => setExiting(true), 60);
+          unmountTimer = window.setTimeout(() => setMounted(false), 310);
+          return;
+        }
+
+        // 0-450ms radar/arrow/pixels, 450-1250ms hold logo + wordmark, 1250-1600ms fade out
+        exitTimer = window.setTimeout(() => setExiting(true), 1250);
+        unmountTimer = window.setTimeout(() => setMounted(false), 1600);
+      });
+    });
 
     return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
       window.clearTimeout(exitTimer);
       window.clearTimeout(unmountTimer);
     };
