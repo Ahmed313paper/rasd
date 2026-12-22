@@ -1,4 +1,5 @@
 import type {
+  CookiePlatform,
   CookiesLoginResult,
   DownloadItem,
   DownloadRequest,
@@ -452,13 +453,22 @@ export function createMockRasidBridge(): RasidNativePlugin {
       return true;
     },
 
-    async openCookiesLogin(platform: 'instagram' | 'facebook'): Promise<CookiesLoginResult> {
+    async openCookiesLogin(platform: CookiePlatform): Promise<CookiesLoginResult> {
       await new Promise((resolve) => setTimeout(resolve, 500));
       return {
         platform,
         connected: true,
-        username: platform === 'instagram' ? '@local_session' : 'Local FB Session',
+        username:
+          platform === 'youtube'
+            ? 'Local YT Session'
+            : platform === 'instagram'
+            ? '@local_session'
+            : 'Local FB Session',
       };
+    },
+
+    async clearCookies(_platform: CookiePlatform): Promise<boolean> {
+      return true;
     },
 
     async consumePendingShareUrl(): Promise<string | null> {

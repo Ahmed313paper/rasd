@@ -24,6 +24,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -127,6 +130,7 @@ class RasidDownloadService : Service() {
         val url = req.optString("url")
         val mode = req.optString("mode", "video")
         val formatId = req.optString("formatId", "")
+        val directUrl = req.optString("directUrl", "")
         val editorSafe = req.optBoolean("editorSafe", true)
         val playerClient = req.optString("playerClient", "")
         val requestedDir = req.optString("targetDirectory", "/storage/emulated/0/Download/RASID")
@@ -138,14 +142,17 @@ class RasidDownloadService : Service() {
             var lastTotalBytes = 0L
             var lastSpeedBps = 0L
             var lastEtaSec = 0L
+            var outDir: File? = null
+            var safeBase = id
             try {
                 if (!RasidEngine.ensureInitialized(applicationContext)) {
                     throw IllegalStateException(RasidEngine.ytDlpInitError ?: "YoutubeDL init failed")
                 }
 
-                val outDir = resolveWritableDirectory(requestedDir)
-                val safeBase = title.replace(Regex("""[\\/:*?"<>|]+"""), "_").trim().take(64).ifBlank { id }
-                val outputTemplate = File(outDir, "$safeBase.%(ext)s").absolutePath
+                val resolvedDir = resolveWritableDirectory(requestedDir)
+                outDir = resolvedDir
+                safeBase = title.replace(Regex("""[\\/:*?"<>|]+"""), "_").trim().take(64).ifBlank { id }
+                val outputTemplate = File(resolvedDir, "$safeBase.%(ext)s").absolutePath
                 val platform = RasidEngine.detectPlatform(url)
                 val cookieFile = RasidEngine.findCookieFile(applicationContext, platform)
 
@@ -163,7 +170,7 @@ class RasidDownloadService : Service() {
                     if (playerClient.isNotBlank()) {
                         addOption("--extractor-args", "youtube:player_client=$playerClient")
                     } else if (RasidEngine.isYouTubeUrl(url)) {
-                        addOption("--extractor-args", "youtube:player_client=android_vr")
+                        addOption("--extractor-args", "youtube:player_client=android_vr,android,ios")
                     }
                     if (cookieFile != null) {
                         addOption("--cookies", cookieFile.absolutePath)
@@ -182,6 +189,11 @@ class RasidDownloadService : Service() {
                         addOption("--merge-output-format", "mp4")
                     }
                 }
+
+                Log.i(
+                    RasidEngine.TAG,
+                    "[$id] Starting yt-dlp (platform=$platform, client=${playerClient.ifBlank { "default" }}, cookies=${cookieFile != null}, format=${formatId.ifBlank { "auto" }})"
+                )
 
                 emitProgress(id, "downloading", 1.0, 0L, 0L, 0L, 0L, null, null)
                 updateNotification(title, "Downloading… 1%", 1, canPause = true)
@@ -251,11 +263,11 @@ class RasidDownloadService : Service() {
                 }
 
                 // Locate final written file
-                val finalFile = outDir.listFiles()
+                val finalFile = resolvedDir.listFiles()
                     ?.filter { it.isFile && it.name.startsWith(safeBase) && !it.name.endsWith(".part") }
                     ?.maxByOrNull { it.lastModified() }
 
-                val finalPath = finalFile?.absolutePath ?: File(outDir, "$safeBase.${if (mode == "audio") "m4a" else "mp4"}").absolutePath
+                val finalPath = finalFile?.absolutePath ?: File(resolvedDir, "$safeBase.${if (mode == "audio") "m4a" else "mp4"}").absolutePath
                 val finalBytes = finalFile?.length() ?: 0L
 
                 if (finalFile != null) {
@@ -276,8 +288,17 @@ class RasidDownloadService : Service() {
                 )
             } catch (e: Throwable) {
                 if (!activeIds.contains(id)) {
-                    // User paused or cancelled
                     Log.i(RasidEngine.TAG, "[$id] Stopped by user")
+                } else if (directUrl.isNotBlank() && outDir != null) {
+                    // Fast direct progressive HTTP fallback if yt-dlp failed on a direct stream URL
+                    try {
+                        val ext = if (mode == "audio") "m4a" else "mp4"
+                        val destFile = File(outDir, "$safeBase.$ext")
+                        downloadDirectProgressive(id, title, directUrl, destFile)
+                    } catch (fallbackErr: Throwable) {
+                        val err = RasidEngine.recordError("download:$id", e, lastLine)
+                        emitProgress(id, "failed", 0.0, 0L, 0L, 0L, 0L, err, null)
+                    }
                 } else {
                     val err = RasidEngine.recordError("download:$id", e, lastLine)
                     emitProgress(id, "failed", 0.0, 0L, 0L, 0L, 0L, err, null)
@@ -289,6 +310,45 @@ class RasidDownloadService : Service() {
                     stopSelfSafely()
                 }
             }
+        }
+    }
+
+    private fun downloadDirectProgressive(id: String, title: String, streamUrl: String, destFile: File) {
+        Log.i(RasidEngine.TAG, "[$id] Falling back to direct progressive HTTP stream")
+        val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8000
+            readTimeout = 15000
+            instanceFollowRedirects = true
+        }
+        try {
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("HTTP ${conn.responseCode} on direct stream")
+            }
+            val total = conn.contentLengthLong.coerceAtLeast(0L)
+            var downloaded = 0L
+            val startMs = System.currentTimeMillis()
+            conn.inputStream.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    while (activeIds.contains(id)) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        output.write(buf, 0, read)
+                        downloaded += read
+                        val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000.0).coerceAtLeast(0.1)
+                        val speed = (downloaded / elapsedSec).toLong()
+                        val pct = if (total > 0L) (downloaded * 100.0 / total).coerceIn(0.0, 99.0) else 50.0
+                        val eta = if (total > downloaded && speed > 0L) (total - downloaded) / speed else 0L
+                        emitProgress(id, "downloading", pct, downloaded, total, speed, eta, null, null)
+                    }
+                }
+            }
+            if (!activeIds.contains(id)) return
+            val finalBytes = destFile.length()
+            MediaScannerConnection.scanFile(applicationContext, arrayOf(destFile.absolutePath), null, null)
+            emitProgress(id, "completed", 100.0, finalBytes, finalBytes, 0L, 0L, null, destFile.absolutePath)
+        } finally {
+            conn.disconnect()
         }
     }
 

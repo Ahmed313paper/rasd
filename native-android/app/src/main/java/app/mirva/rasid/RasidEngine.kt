@@ -37,7 +37,8 @@ data class ParsedFormat(
     val estimatedBytes: Long?, // null when unknown -> UI shows "يُحسب أثناء التحميل"
     val isApproximateSize: Boolean,
     val recommended: Boolean,
-    val editorSafeCompatible: Boolean
+    val editorSafeCompatible: Boolean,
+    val directUrl: String? = null
 ) {
     fun toJsObject(): JSObject = JSObject().apply {
         put("id", id)
@@ -54,6 +55,7 @@ data class ParsedFormat(
         put("isApproximateSize", isApproximateSize)
         put("recommended", recommended)
         put("editorSafeCompatible", editorSafeCompatible)
+        if (!directUrl.isNullOrBlank()) put("directUrl", directUrl)
     }
 }
 
@@ -199,13 +201,19 @@ object RasidEngine {
     }
 
     fun findCookieFile(context: Context, platform: String): File? {
-        val f = File(context.applicationContext.filesDir, "cookies_$platform.txt")
-        return if (f.exists() && f.length() > 0) f else null
+        return CookiesLoginActivity.findExistingCookieFile(context, platform)
+    }
+
+    fun clearAnalysisCache(cleanUrl: String? = null) {
+        if (cleanUrl == null) analysisCache.clear() else analysisCache.remove(cleanUrl)
     }
 
     /**
-     * Analyzes media with 5-minute cache, zero restrictive -f flags, and a
-     * smart YouTube player_client cascade (android_vr -> android -> ios -> tv_embedded,mweb -> default).
+     * 2-Tier Fast Metadata Pipeline:
+     * - Tier 1: Sub-second native HTTP (FastMetadataExtractor) — zero Python startup,
+     *   immediately detects LOGIN_REQUIRED instead of stalling 20s+.
+     * - Tier 2: Single yt-dlp subprocess fallback with combined player_client list &
+     *   strict 6s socket timeout + local cookies when saved.
      */
     fun analyzeMedia(context: Context, rawUrl: String, bypassCache: Boolean = false): AnalyzedMedia {
         val cleanUrl = RasidUrlSanitizer.extractAndSanitize(rawUrl)
@@ -219,53 +227,46 @@ object RasidEngine {
             }
         }
 
+        // Tier 1: Sub-second native HTTP extractor (YouTube InnerTube)
+        when (val fast = FastMetadataExtractor.tryFastExtract(context, rawUrl, cleanUrl)) {
+            is FastExtractResult.Success -> {
+                analysisCache[cleanUrl] = fast.media
+                return fast.media
+            }
+            is FastExtractResult.LoginRequired -> {
+                throw IllegalStateException("ERROR: [${fast.platform}] ${fast.reason}")
+            }
+            is FastExtractResult.Fallback -> {
+                Log.d(TAG, "Tier 1 fallback -> Tier 2 yt-dlp: ${fast.reason}")
+            }
+        }
+
+        // Tier 2: Single yt-dlp subprocess fallback (never multiple sequential spawns!)
         if (!ensureInitialized(context.applicationContext)) {
             throw IllegalStateException(ytDlpInitError ?: "YoutubeDL engine failed to initialize")
         }
 
         val platform = detectPlatform(cleanUrl)
         val cookieFile = findCookieFile(context, platform)
+        val combinedClient = if (isYouTubeUrl(cleanUrl)) "android_vr,android,ios" else null
 
-        val clientsToTry: List<String?> = if (isYouTubeUrl(cleanUrl)) {
-            listOf("android_vr", "android", "ios", "tv_embedded,mweb", null)
-        } else {
-            listOf(null)
-        }
-
-        var winningInfo: VideoInfo? = null
-        var winningClient: String? = null
-        var lastException: Throwable? = null
-
-        for (client in clientsToTry) {
-            try {
-                val request = YoutubeDLRequest(cleanUrl).apply {
-                    addOption("--skip-download")
-                    addOption("--no-playlist")
-                    addOption("--no-warnings")
-                    addOption("--no-check-formats")
-                    if (!client.isNullOrBlank()) {
-                        addOption("--extractor-args", "youtube:player_client=$client")
-                    }
-                    if (cookieFile != null) {
-                        addOption("--cookies", cookieFile.absolutePath)
-                    }
-                }
-                Log.d(TAG, "analyzeMedia trying client=${client ?: "default"} for $cleanUrl")
-                val info = YoutubeDL.getInstance().getInfo(request)
-                val parsed = buildParsedFormats(info)
-                if (parsed.isNotEmpty()) {
-                    winningInfo = info
-                    winningClient = client
-                    break
-                }
-                lastException = IllegalStateException("No downloadable formats returned (client=${client ?: "default"})")
-            } catch (e: Throwable) {
-                lastException = e
-                Log.w(TAG, "analyzeMedia client=${client ?: "default"} failed: ${e.message}")
+        val request = YoutubeDLRequest(cleanUrl).apply {
+            addOption("--skip-download")
+            addOption("--no-playlist")
+            addOption("--no-warnings")
+            addOption("--no-check-formats")
+            addOption("--socket-timeout", "6")
+            addOption("--retries", "1")
+            addOption("--extractor-retries", "1")
+            if (!combinedClient.isNullOrBlank()) {
+                addOption("--extractor-args", "youtube:player_client=$combinedClient")
+            }
+            if (cookieFile != null) {
+                addOption("--cookies", cookieFile.absolutePath)
             }
         }
 
-        val info = winningInfo ?: throw (lastException ?: IllegalStateException("Extraction failed"))
+        val info = YoutubeDL.getInstance().getInfo(request)
         val formats = buildParsedFormats(info)
         if (formats.isEmpty()) {
             throw IllegalStateException("No downloadable formats returned by yt-dlp for $cleanUrl")
@@ -286,7 +287,7 @@ object RasidEngine {
             durationSec = info.duration,
             thumbnailUrl = thumbUrl,
             thumbnailDataUri = thumbDataUri,
-            playerClient = winningClient,
+            playerClient = combinedClient,
             formats = formats
         )
 

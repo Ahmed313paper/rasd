@@ -355,11 +355,19 @@ class RasidNativePlugin : Plugin() {
 
     @PluginMethod
     fun openCookiesLogin(call: PluginCall) {
-        val platform = call.getString("platform") ?: "instagram"
+        val platform = call.getString("platform") ?: "youtube"
         val intent = Intent(context, CookiesLoginActivity::class.java).apply {
             putExtra(CookiesLoginActivity.EXTRA_PLATFORM, platform)
         }
         startActivityForResult(call, intent, "handleCookiesResult")
+    }
+
+    @PluginMethod
+    fun clearCookies(call: PluginCall) {
+        val platform = call.getString("platform") ?: "youtube"
+        val cleared = CookiesLoginActivity.clearCookies(context.applicationContext, platform)
+        RasidEngine.clearAnalysisCache()
+        call.resolve(JSObject().put("cleared", cleared).put("platform", platform))
     }
 
     @ActivityCallback

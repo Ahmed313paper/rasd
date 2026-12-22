@@ -1,5 +1,6 @@
 package app.mirva.rasid
 
+import android.app.Activity
 import android.app.Dialog
 import android.content.Intent
 import android.graphics.Color
@@ -10,10 +11,10 @@ import android.os.Bundle
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
-import android.widget.CheckBox
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -21,6 +22,8 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -35,13 +38,12 @@ import java.util.Locale
 /**
  * Instant, zero-WebView translucent Share Overlay Activity.
  *
- * Phase 1 (0ms): Immediately opens a sleek RASID dark bottom sheet over
- * YouTube/Instagram showing the sanitized URL and "جارٍ فحص الجودات المتاحة…".
- * Phase 2: Progressively fills real thumbnail, cleaned title, channel, duration,
- * clickable video/audio quality chips, and Editor-Safe toggle.
- * Phase 3: Tapping "بدء التحميل" persists to RasidDownloadStore, starts
- * RasidDownloadService, shows a floating Toast, and immediately calls finish()
- * so the user stays right inside YouTube/Instagram.
+ * UI Discipline:
+ * - Clean essentials ONLY: header (48dp × exit button, thumbnail, title/URL with safe LTR padding),
+ *   mode tabs (فيديو / صوت), quality selector chips, and primary CTA button.
+ * - NO file path bar and NO Editor-Safe toggle (both live exclusively in Settings).
+ * - Strict non-dismissal: ONLY tapping the × button closes the popup (outside taps & back are ignored).
+ * - One-Tap Local Login button appears in error card on sign-in/rate-limit/bot errors and auto-retries.
  */
 class ShareReceiverActivity : AppCompatActivity() {
 
@@ -49,29 +51,45 @@ class ShareReceiverActivity : AppCompatActivity() {
     private var sheetDialog: Dialog? = null
 
     private var currentAnalysis: AnalyzedMedia? = null
-    private var selectedMode: String = "video" // "video" | "audio"
+    private var selectedMode: String = "video"
     private var selectedFormat: ParsedFormat? = null
-    private var editorSafeEnabled: Boolean = true
     private var currentCleanUrl: String = ""
+    private var currentPlatform: String = "youtube"
+    private var downloadStarted: Boolean = false
 
-    // Views updated progressively
     private lateinit var thumbView: ImageView
     private lateinit var titleView: TextView
     private lateinit var metaView: TextView
     private lateinit var loadingContainer: LinearLayout
     private lateinit var errorContainer: LinearLayout
     private lateinit var errorTextView: TextView
+    private lateinit var loginFixBtn: TextView
     private lateinit var modeRow: LinearLayout
     private lateinit var videoTabBtn: TextView
     private lateinit var audioTabBtn: TextView
     private lateinit var formatsContainer: LinearLayout
-    private lateinit var editorSafeCheck: CheckBox
-    private lateinit var folderView: TextView
     private lateinit var downloadBtn: TextView
+
+    private val cookiesLoginLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && currentCleanUrl.isNotBlank()) {
+            RasidEngine.clearAnalysisCache(currentCleanUrl)
+            runAnalysis(currentCleanUrl, bypassCache = true)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        // Block hardware back from silently closing popup — ONLY × closes it
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                // Intentionally ignored until user taps ×
+            }
+        })
+
         handleShareIntent(intent)
     }
 
@@ -96,6 +114,8 @@ class ShareReceiverActivity : AppCompatActivity() {
         }
 
         currentCleanUrl = cleanUrl
+        currentPlatform = RasidEngine.detectPlatform(cleanUrl)
+        downloadStarted = false
         showInstantBottomSheet(cleanUrl)
         runAnalysis(rawShared, bypassCache = false)
     }
@@ -119,13 +139,17 @@ class ShareReceiverActivity : AppCompatActivity() {
 
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        dialog.setCanceledOnTouchOutside(true)
-        dialog.setOnCancelListener { finishCleanly() }
+        // Strict non-dismissal: ONLY the × button closes the popup
+        dialog.setCancelable(false)
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnKeyListener { _, keyCode, _ ->
+            keyCode == KeyEvent.KEYCODE_BACK
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(18), dp(12), dp(18), dp(18))
+            setPadding(dp(18), dp(14), dp(18), dp(20))
             background = GradientDrawable().apply {
                 setColor(COLOR_CARD)
                 val r = dp(24).toFloat()
@@ -134,17 +158,7 @@ class ShareReceiverActivity : AppCompatActivity() {
             }
         }
 
-        // Drag handle pill
-        val handle = View(this).apply {
-            background = roundedBg(0x44FAF6F0, 99)
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = dp(12)
-            }
-        }
-        root.addView(handle)
-
-        // Header row: thumbnail + title + close
+        // Compact header: thumbnail + title/URL + 48x48dp × exit button
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -166,14 +180,17 @@ class ShareReceiverActivity : AppCompatActivity() {
 
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), 0, dp(4), 0)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
 
         titleView = TextView(this).apply {
             text = cleanUrl
             setTextColor(COLOR_TEXT)
-            textSize = 14.5f
+            textSize = 14f
             setTypeface(null, Typeface.BOLD)
+            textDirection = View.TEXT_DIRECTION_LTR
+            gravity = Gravity.START
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -192,19 +209,20 @@ class ShareReceiverActivity : AppCompatActivity() {
 
         val closeBtn = TextView(this).apply {
             text = "✕"
-            setTextColor(COLOR_TEXT_SECONDARY)
-            textSize = 16f
+            setTextColor(COLOR_TEXT)
+            textSize = 18f
             gravity = Gravity.CENTER
-            background = roundedBg(COLOR_CHIP, 12)
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+            background = roundedBg(COLOR_CHIP, 14, COLOR_BORDER)
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
                 marginStart = dp(8)
             }
+            contentDescription = "إغلاق"
             setOnClickListener { finishCleanly() }
         }
         headerRow.addView(closeBtn)
         root.addView(headerRow)
 
-        // Phase 1 Loading Bar
+        // Loading Indicator
         loadingContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -233,7 +251,7 @@ class ShareReceiverActivity : AppCompatActivity() {
         loadingContainer.addView(loadingLabel)
         root.addView(loadingContainer)
 
-        // Error container (hidden initially)
+        // Error card with One-Tap Local Login + Retry
         errorContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -252,14 +270,36 @@ class ShareReceiverActivity : AppCompatActivity() {
             textDirection = View.TEXT_DIRECTION_LTR
             setTextIsSelectable(true)
         }
+        loginFixBtn = TextView(this).apply {
+            text = "تسجيل دخول محلي لحل المشكلة"
+            visibility = View.GONE
+            setTextColor(COLOR_ACCENT_INK)
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = roundedBg(COLOR_ACCENT, 12)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+            setOnClickListener {
+                val loginIntent = Intent(this@ShareReceiverActivity, CookiesLoginActivity::class.java).apply {
+                    putExtra(CookiesLoginActivity.EXTRA_PLATFORM, currentPlatform)
+                }
+                cookiesLoginLauncher.launch(loginIntent)
+            }
+        }
         val retryBtn = TextView(this).apply {
             text = "إعادة المحاولة"
-            setTextColor(COLOR_ACCENT_INK)
+            setTextColor(COLOR_TEXT)
             textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = roundedBg(COLOR_ACCENT, 10)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = roundedBg(COLOR_CHIP, 12, COLOR_BORDER)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -269,10 +309,11 @@ class ShareReceiverActivity : AppCompatActivity() {
             setOnClickListener { runAnalysis(currentCleanUrl, bypassCache = true) }
         }
         errorContainer.addView(errorTextView)
+        errorContainer.addView(loginFixBtn)
         errorContainer.addView(retryBtn)
         root.addView(errorContainer)
 
-        // Mode switcher (فيديو / صوت)
+        // Mode switcher (نوع الملف: فيديو / صوت)
         modeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             visibility = View.GONE
@@ -294,6 +335,7 @@ class ShareReceiverActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 selectedMode = "video"
+                downloadStarted = false
                 renderFormatsForMode()
             }
         }
@@ -306,6 +348,7 @@ class ShareReceiverActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 selectedMode = "audio"
+                downloadStarted = false
                 renderFormatsForMode()
             }
         }
@@ -313,7 +356,7 @@ class ShareReceiverActivity : AppCompatActivity() {
         modeRow.addView(audioTabBtn)
         root.addView(modeRow)
 
-        // Scrollable quality chips container
+        // Quality selector chips
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -328,41 +371,7 @@ class ShareReceiverActivity : AppCompatActivity() {
         scroll.addView(formatsContainer)
         root.addView(scroll)
 
-        // Editor-Safe toggle
-        editorSafeCheck = CheckBox(this).apply {
-            text = "وضع المونتاج الآمن (H.264 + AAC)"
-            isChecked = true
-            visibility = View.GONE
-            setTextColor(COLOR_TEXT_SECONDARY)
-            textSize = 12.5f
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(10)
-            }
-            setOnCheckedChangeListener { _, checked -> editorSafeEnabled = checked }
-        }
-        root.addView(editorSafeCheck)
-
-        // Folder preview
-        folderView = TextView(this).apply {
-            text = "/storage/emulated/0/Download/RASID"
-            setTextColor(COLOR_TEXT_MUTED)
-            textSize = 11f
-            textDirection = View.TEXT_DIRECTION_LTR
-            background = roundedBg(COLOR_CHIP, 10, COLOR_BORDER)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(8)
-            }
-        }
-        root.addView(folderView)
-
-        // Primary CTA (#E5BC8A sand-gold with #1A140F dark text)
+        // Primary CTA (#E5BC8A sand-gold with #1A140F ink)
         downloadBtn = TextView(this).apply {
             text = "جارٍ التحضير…"
             setTextColor(COLOR_ACCENT_INK)
@@ -379,7 +388,7 @@ class ShareReceiverActivity : AppCompatActivity() {
             ).apply {
                 topMargin = dp(14)
             }
-            setOnClickListener { enqueueDownloadAndDismiss() }
+            setOnClickListener { enqueueDownload() }
         }
         root.addView(downloadBtn)
 
@@ -394,15 +403,24 @@ class ShareReceiverActivity : AppCompatActivity() {
         sheetDialog = dialog
     }
 
+    private fun isAuthOrRateLimitError(msg: String): Boolean {
+        val m = msg.lowercase()
+        return m.contains("sign in") ||
+            m.contains("login required") ||
+            m.contains("bot") ||
+            m.contains("rate-limit") ||
+            m.contains("cookies")
+    }
+
     private fun runAnalysis(rawUrl: String, bypassCache: Boolean) {
         loadingContainer.visibility = View.VISIBLE
         errorContainer.visibility = View.GONE
         modeRow.visibility = View.GONE
         formatsContainer.removeAllViews()
-        editorSafeCheck.visibility = View.GONE
         downloadBtn.isEnabled = false
         downloadBtn.alpha = 0.45f
         downloadBtn.text = "جارٍ التحضير…"
+        downloadStarted = false
 
         activityScope.launch {
             try {
@@ -412,7 +430,6 @@ class ShareReceiverActivity : AppCompatActivity() {
                 currentAnalysis = analysis
                 populateAnalysisUi(analysis)
 
-                // Load native thumbnail bitmap asynchronously
                 val thumbUrl = analysis.thumbnailUrl
                 if (!thumbUrl.isNullOrBlank()) {
                     val bmp = withContext(Dispatchers.IO) {
@@ -427,6 +444,7 @@ class ShareReceiverActivity : AppCompatActivity() {
                 loadingContainer.visibility = View.GONE
                 errorContainer.visibility = View.VISIBLE
                 errorTextView.text = err
+                loginFixBtn.visibility = if (isAuthOrRateLimitError(err)) View.VISIBLE else View.GONE
                 downloadBtn.isEnabled = false
                 downloadBtn.alpha = 0.35f
                 downloadBtn.text = "تعذّر الفحص"
@@ -437,6 +455,7 @@ class ShareReceiverActivity : AppCompatActivity() {
     private fun populateAnalysisUi(analysis: AnalyzedMedia) {
         loadingContainer.visibility = View.GONE
         errorContainer.visibility = View.GONE
+        titleView.textDirection = View.TEXT_DIRECTION_ANY_RTL
         titleView.text = analysis.title
         val durStr = if (analysis.durationSec > 0) " · ${formatDuration(analysis.durationSec)}" else ""
         metaView.text = "${analysis.channel}$durStr · منقّى ✓"
@@ -453,8 +472,6 @@ class ShareReceiverActivity : AppCompatActivity() {
         videoTabBtn.setTextColor(if (isVideo) COLOR_ACCENT_INK else COLOR_TEXT_SECONDARY)
         audioTabBtn.background = if (!isVideo) roundedBg(COLOR_ACCENT, 10) else null
         audioTabBtn.setTextColor(if (!isVideo) COLOR_ACCENT_INK else COLOR_TEXT_SECONDARY)
-
-        editorSafeCheck.visibility = if (isVideo) View.VISIBLE else View.GONE
 
         val list = analysis.formats.filter { it.kind == selectedMode }
         formatsContainer.removeAllViews()
@@ -497,6 +514,7 @@ class ShareReceiverActivity : AppCompatActivity() {
                 }
                 setOnClickListener {
                     selectedFormat = fmt
+                    downloadStarted = false
                     renderFormatsForMode()
                 }
             }
@@ -522,16 +540,23 @@ class ShareReceiverActivity : AppCompatActivity() {
         hScroll.addView(chipsRow)
         formatsContainer.addView(hScroll)
 
-        val chosen = selectedFormat!!
-        val sizeStr = formatSize(chosen.estimatedBytes, chosen.isApproximateSize)
-        downloadBtn.isEnabled = true
-        downloadBtn.alpha = 1f
-        downloadBtn.text = "بدء التحميل · $sizeStr"
+        if (downloadStarted) {
+            downloadBtn.isEnabled = false
+            downloadBtn.alpha = 0.85f
+            downloadBtn.text = "تم بدء التحميل ✓"
+        } else {
+            val chosen = selectedFormat!!
+            val sizeStr = formatSize(chosen.estimatedBytes, chosen.isApproximateSize)
+            downloadBtn.isEnabled = true
+            downloadBtn.alpha = 1f
+            downloadBtn.text = "بدء التحميل · $sizeStr"
+        }
     }
 
-    private fun enqueueDownloadAndDismiss() {
+    private fun enqueueDownload() {
         val analysis = currentAnalysis ?: return
         val chosen = selectedFormat ?: return
+        if (downloadStarted) return
 
         val id = "dl_${System.currentTimeMillis()}_${(1000..9999).random()}"
         val targetDir = "/storage/emulated/0/Download/RASID/${if (selectedMode == "audio") "Audio" else "Videos"}"
@@ -539,7 +564,6 @@ class ShareReceiverActivity : AppCompatActivity() {
         val safeTitle = analysis.title.replace(Regex("""[\\/:*?"<>|]+"""), "_").take(64).trim().ifBlank { id }
         val filePath = "$targetDir/$safeTitle.$ext"
 
-        // 1. Persist to shared RasidDownloadStore so MainActivity's Downloads tab stays in sync
         val itemObj = JSONObject().apply {
             put("id", id)
             put("videoId", analysis.videoId)
@@ -564,17 +588,17 @@ class ShareReceiverActivity : AppCompatActivity() {
             put("thumbTheme", if (analysis.platform == "instagram") "reel" else "youtube")
             if (!analysis.thumbnailDataUri.isNullOrBlank()) put("thumbnailUrl", analysis.thumbnailDataUri)
             put("createdAt", System.currentTimeMillis())
-            put("editorSafe", editorSafeEnabled)
+            put("editorSafe", true)
         }
         RasidDownloadStore.upsert(applicationContext, itemObj)
 
-        // 2. Start foreground download service with exact winning player_client
         val reqObj = JSONObject().apply {
             put("id", id)
             put("url", analysis.cleanUrl)
             put("mode", selectedMode)
             put("formatId", chosen.id)
-            put("editorSafe", editorSafeEnabled)
+            if (!chosen.directUrl.isNullOrBlank()) put("directUrl", chosen.directUrl)
+            put("editorSafe", true)
             put("targetDirectory", targetDir)
             put("filePath", filePath)
             put("title", analysis.title)
@@ -586,10 +610,14 @@ class ShareReceiverActivity : AppCompatActivity() {
         }
         ContextCompat.startForegroundService(this, svcIntent)
 
-        // 3. Instant feedback Toast + dismiss so user stays inside YouTube/Instagram
         val qualityShort = chosen.resolution ?: chosen.bitrate ?: chosen.label
         Toast.makeText(applicationContext, "بدأ التحميل · $qualityShort", Toast.LENGTH_SHORT).show()
-        finishCleanly()
+
+        // Keep sheet open showing "تم بدء التحميل ✓" — ONLY × closes the popup
+        downloadStarted = true
+        downloadBtn.isEnabled = false
+        downloadBtn.alpha = 0.85f
+        downloadBtn.text = "تم بدء التحميل ✓"
     }
 
     private fun formatSize(bytes: Long?, approx: Boolean): String {
@@ -634,6 +662,5 @@ class ShareReceiverActivity : AppCompatActivity() {
         private const val COLOR_ACCENT_INK = 0xFF1A140F.toInt()
         private const val COLOR_TEXT = 0xFFFAF6F0.toInt()
         private const val COLOR_TEXT_SECONDARY = 0xB8FAF6F0.toInt()
-        private const val COLOR_TEXT_MUTED = 0x80FAF6F0.toInt()
     }
 }

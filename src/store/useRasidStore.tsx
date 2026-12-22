@@ -15,6 +15,7 @@ import {
 import { DEFAULT_SETTINGS, buildDemoAnalysis, type DEMO_URLS } from '../native/sampleData';
 import type {
   AppSettings,
+  CookiePlatform,
   DownloadItem,
   DownloadRequest,
   EngineDiagnostics,
@@ -35,7 +36,7 @@ const DISMISSED_UPDATE_TAG_KEY = 'rasid.v1.dismissedUpdateTag';
 
 export type ActiveDialog =
   | { type: 'apk' }
-  | { type: 'cookies'; platform: 'instagram' | 'facebook' }
+  | { type: 'cookies'; platform: CookiePlatform }
   | { type: 'dirPicker' }
   | { type: 'qr' }
   | { type: 'deleteConfirm'; ids: string[] }
@@ -70,7 +71,7 @@ interface RasidContextValue {
   analyzeAndOpenSheet: (rawUrl: string) => Promise<boolean>;
   openDemoSheet: (key: keyof typeof DEMO_URLS) => void;
   closeShareSheet: () => void;
-  startDownload: (request: DownloadRequest) => Promise<void>;
+  startDownload: (request: DownloadRequest, options?: { keepSheetOpen?: boolean }) => Promise<boolean>;
   pauseDownload: (id: string) => Promise<void>;
   resumeDownload: (id: string) => Promise<void>;
   cancelDownload: (id: string) => Promise<void>;
@@ -82,7 +83,8 @@ interface RasidContextValue {
   cleanTempParts: () => Promise<void>;
   updateYtDlpEngine: () => Promise<void>;
   openInMada: (filePath: string) => Promise<void>;
-  connectCookies: (platform: 'instagram' | 'facebook') => Promise<void>;
+  connectCookies: (platform: CookiePlatform) => Promise<boolean>;
+  clearCookies: (platform: CookiePlatform) => Promise<void>;
   selectedIds: Set<string>;
   isMultiSelect: boolean;
   toggleSelection: (id: string) => void;
@@ -452,17 +454,30 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const startDownload = useCallback(
-    async (request: DownloadRequest) => {
+    async (request: DownloadRequest, options?: { keepSheetOpen?: boolean }): Promise<boolean> => {
       try {
         const created = await rasidBridge.startDownload(request);
         setDownloads((prev) => [created, ...prev]);
-        setActiveAnalysis(null);
-        setActiveTabState('downloads');
-        showToast(tRef.current.toasts.downloadStarted, 'accent');
+        if (!options?.keepSheetOpen) {
+          setActiveAnalysis(null);
+          setActiveTabState('downloads');
+        }
+        const chosen =
+          request.analysis.formats.find((f) => f.id === request.formatId) ??
+          request.analysis.formats[0];
+        const qualityShort = chosen?.resolution || chosen?.bitrate || chosen?.label || '';
+        showToast(
+          qualityShort
+            ? `${tRef.current.toasts.downloadStarted} · ${qualityShort}`
+            : tRef.current.toasts.downloadStarted,
+          'accent'
+        );
+        return true;
       } catch (e) {
         const errMsg = e instanceof Error ? e.message : String(e);
         showToast(errMsg || 'Download failed to start', 'danger');
         void refreshDiagnostics();
+        return false;
       }
     },
     [refreshDiagnostics, showToast]
@@ -723,7 +738,7 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const connectCookies = useCallback(
-    async (platform: 'instagram' | 'facebook') => {
+    async (platform: CookiePlatform): Promise<boolean> => {
       const res = await rasidBridge.openCookiesLogin(platform);
       if (res.connected) {
         updateSettings({
@@ -733,13 +748,31 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           },
         });
         setActiveDialog(null);
-        showToast(
-          tRef.current.toasts.cookiesConnected(platform === 'instagram' ? 'Instagram' : 'Facebook'),
-          'success'
-        );
+        const label =
+          platform === 'youtube' ? 'YouTube' : platform === 'instagram' ? 'Instagram' : 'Facebook';
+        showToast(tRef.current.toasts.cookiesConnected(label), 'success');
+        return true;
       }
+      return false;
     },
     [settings.cookiesConfigured, showToast, updateSettings]
+  );
+
+  const clearCookies = useCallback(
+    async (platform: CookiePlatform) => {
+      await rasidBridge.clearCookies(platform);
+      updateSettings({
+        cookiesConfigured: {
+          ...settings.cookiesConfigured,
+          [platform]: false,
+        },
+      });
+      showToast(
+        settings.language === 'ar' ? 'تم مسح الجلسة المحلية' : 'Local session cleared',
+        'neutral'
+      );
+    },
+    [settings.cookiesConfigured, settings.language, showToast, updateSettings]
   );
 
   const exportSettingsJson = useCallback(() => {
@@ -804,15 +837,14 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [showToast, updateSettings]
   );
 
-  // Back guard priority: Dialog/ShareSheet -> Multi-Select -> Settings Sub-Page -> Non-root Tab -> Exit hint
+  // Back guard: strictly ignore back while ShareSheet (activeAnalysis) is open — ONLY × closes it
   const triggerBack = useBackGuard({
     hasDialogOpen: activeDialog !== null || activeAnalysis !== null,
     closeTopDialog: () => {
       if (activeDialog !== null) {
         setActiveDialog(null);
-      } else if (activeAnalysis !== null) {
-        setActiveAnalysis(null);
       }
+      // Intentionally do NOT close activeAnalysis on back press; only the × button closes ShareSheet
     },
     hasMultiSelect: selectedIds.size > 0,
     exitMultiSelect,
@@ -865,6 +897,7 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updateYtDlpEngine,
       openInMada,
       connectCookies,
+      clearCookies,
       selectedIds,
       isMultiSelect: selectedIds.size > 0,
       toggleSelection,
@@ -900,6 +933,7 @@ export const RasidProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       cancelDownload,
       checkForAppUpdates,
       cleanTempParts,
+      clearCookies,
       closeDialog,
       closeSettingsSubPage,
       closeShareSheet,

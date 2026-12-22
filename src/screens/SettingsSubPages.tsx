@@ -88,6 +88,8 @@ export const SettingsSubPages: React.FC = () => {
     exportSettingsJson,
     importSettingsJson,
     showToast,
+    connectCookies,
+    clearCookies,
     installedAppInfo,
     releaseInfo,
     hasUpdate,
@@ -301,26 +303,63 @@ export const SettingsSubPages: React.FC = () => {
                     <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
                       {t.settings.quality.cookiesSub}
                     </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {(['instagram', 'facebook'] as const).map((plat) => {
+                    <div className="space-y-2">
+                      {(['youtube', 'instagram', 'facebook'] as const).map((plat) => {
                         const connected = settings.cookiesConfigured[plat];
                         return (
-                          <button
+                          <div
                             key={plat}
-                            type="button"
-                            onClick={() => openDialog({ type: 'cookies', platform: plat })}
-                            className="min-h-[46px] rounded-xl px-3.5 flex items-center justify-between gap-2 text-[13px] font-semibold cursor-pointer"
+                            className="rounded-xl p-2.5 flex items-center justify-between gap-2"
                             style={{
                               backgroundColor: connected ? 'var(--success-soft)' : 'var(--bg-elevated)',
-                              color: connected ? 'var(--success)' : 'var(--text)',
                               border: `1px solid ${connected ? 'var(--success)' : 'var(--border)'}`,
                             }}
                           >
-                            <span className="capitalize">{plat}</span>
-                            <span className="text-[11.5px]">
-                              {connected ? t.settings.quality.connectedBadge : t.settings.quality.connectCookies}
-                            </span>
-                          </button>
+                            <div className="flex items-center gap-2 min-w-0 px-1">
+                              <span className="text-[13px] font-bold capitalize" style={{ color: 'var(--text)' }}>
+                                {plat === 'youtube' ? 'YouTube' : plat === 'instagram' ? 'Instagram' : 'Facebook'}
+                              </span>
+                              {connected && (
+                                <span className="text-[11px] font-semibold" style={{ color: 'var(--success)' }}>
+                                  · {t.settings.quality.connectedBadge}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void connectCookies(plat);
+                                }}
+                                className="min-h-[36px] px-3 rounded-lg text-[12px] font-bold cursor-pointer"
+                                style={{
+                                  backgroundColor: '#E5BC8A',
+                                  color: '#1A140F',
+                                }}
+                              >
+                                {connected
+                                  ? isRTL
+                                    ? 'إعادة تسجيل الدخول'
+                                    : 'Re-login'
+                                  : t.settings.quality.connectCookies}
+                              </button>
+                              {connected && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void clearCookies(plat);
+                                  }}
+                                  className="min-h-[36px] px-2.5 rounded-lg text-[12px] font-semibold cursor-pointer"
+                                  style={{
+                                    backgroundColor: 'var(--danger-soft)',
+                                    color: 'var(--danger)',
+                                  }}
+                                >
+                                  {isRTL ? 'مسح الجلسة' : 'Clear'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         );
                       })}
                     </div>

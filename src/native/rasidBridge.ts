@@ -7,6 +7,7 @@ import {
   checkLatestGitHubRelease,
 } from '../config/release';
 import type {
+  CookiePlatform,
   CookiesLoginResult,
   DownloadItem,
   DownloadRequest,
@@ -44,7 +45,8 @@ export interface RasidNativePlugin {
   updateYtDlpEngine(currentVersion: string): Promise<{ version: string; updated: boolean }>;
   checkAppUpdates(currentVersion: string, force?: boolean): Promise<ReleaseInfo>;
   openInMada(filePath: string): Promise<boolean>;
-  openCookiesLogin(platform: 'instagram' | 'facebook'): Promise<CookiesLoginResult>;
+  openCookiesLogin(platform: CookiePlatform): Promise<CookiesLoginResult>;
+  clearCookies(platform: CookiePlatform): Promise<boolean>;
   consumePendingShareUrl(): Promise<string | null>;
   markUiReady(): void;
   setSystemBarsTheme(theme: ThemeMode): void;
@@ -97,7 +99,8 @@ interface RawCapacitorRasidPlugin {
   updateYtDlpEngine(): Promise<{ started: boolean; version?: string; updated?: boolean }>;
   openInMada(options: { filePath: string }): Promise<{ opened: boolean }>;
   openExternalUrl(options: { url: string }): Promise<{ opened: boolean }>;
-  openCookiesLogin(options: { platform: 'instagram' | 'facebook' }): Promise<CookiesLoginResult>;
+  openCookiesLogin(options: { platform: CookiePlatform }): Promise<CookiesLoginResult>;
+  clearCookies(options: { platform: CookiePlatform }): Promise<{ cleared: boolean; platform: string }>;
   consumePendingShareUrl(): Promise<{ url: string | null }>;
   markUiReady(): Promise<void>;
   setSystemBarsTheme(options: { theme: ThemeMode }): Promise<void>;
@@ -428,6 +431,7 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
         url: request.analysis.cleanUrl,
         mode: request.mode,
         formatId: request.formatId ?? chosenFormat?.id ?? '',
+        directUrl: chosenFormat?.directUrl ?? '',
         editorSafe: request.editorSafe,
         dualWriteLyrics: request.dualWriteLyrics,
         targetDirectory: targetDir,
@@ -607,8 +611,13 @@ function createCapacitorRasidBridge(): RasidNativePlugin {
       return Boolean(res?.opened);
     },
 
-    async openCookiesLogin(platform: 'instagram' | 'facebook'): Promise<CookiesLoginResult> {
+    async openCookiesLogin(platform: CookiePlatform): Promise<CookiesLoginResult> {
       return CapacitorRasidNative.openCookiesLogin({ platform });
+    },
+
+    async clearCookies(platform: CookiePlatform): Promise<boolean> {
+      const res = await CapacitorRasidNative.clearCookies({ platform });
+      return Boolean(res?.cleared);
     },
 
     async consumePendingShareUrl(): Promise<string | null> {

@@ -36,6 +36,7 @@ export interface FormatOption {
   isApproximateSize?: boolean;
   recommended?: boolean;
   editorSafeCompatible?: boolean;
+  directUrl?: string;
 }
 
 export interface SubtitleTrack {
@@ -136,6 +137,7 @@ export interface AppSettings {
   autoSubfolders: boolean;
   sequentialCarouselNaming: boolean;
   cookiesConfigured: {
+    youtube: boolean;
     instagram: boolean;
     facebook: boolean;
   };
@@ -184,8 +186,10 @@ export interface ReleaseInfo {
   releasePageUrl: string;
 }
 
+export type CookiePlatform = 'youtube' | 'instagram' | 'facebook';
+
 export interface CookiesLoginResult {
-  platform: 'instagram' | 'facebook';
+  platform: CookiePlatform;
   connected: boolean;
   username?: string;
 }

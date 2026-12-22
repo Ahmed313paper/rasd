@@ -54,6 +54,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoSubfolders: true,
   sequentialCarouselNaming: true,
   cookiesConfigured: {
+    youtube: false,
     instagram: false,
     facebook: false,
   },

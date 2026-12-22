@@ -1,23 +1,36 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AnimatePresence, motion, type PanInfo } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
   Check,
   CheckSquare,
   Download,
   Film,
-  FolderOpen,
   Image as ImageIcon,
+  KeyRound,
   RefreshCw,
   RotateCcw,
   Square,
   X,
 } from 'lucide-react';
 import { useRasidStore } from '../store/useRasidStore';
+import type { CookiePlatform } from '../types/rasid';
 import { convertToCleanLrc, convertToCleanSrt } from '../utils/lyricsCleaner';
 import { formatEstimatedSize } from '../utils/formatMetadata';
-import { buildTargetPath, formatBytes, formatDuration } from '../utils/selectionLogic';
+import { formatBytes, formatDuration } from '../utils/selectionLogic';
 import { MediaThumb } from './MediaThumb';
+
+function isAuthOrRateLimitError(msg: string | null | undefined): boolean {
+  if (!msg) return false;
+  const m = msg.toLowerCase();
+  return (
+    m.includes('sign in') ||
+    m.includes('login required') ||
+    m.includes('bot') ||
+    m.includes('rate-limit') ||
+    m.includes('cookies')
+  );
+}
 
 type SheetMode = 'video' | 'audio' | 'subtitle' | 'carousel';
 
@@ -30,14 +43,15 @@ export const ShareSheet: React.FC = () => {
     isAnalyzing,
     analyzeAndOpenSheet,
     updateYtDlpEngine,
+    connectCookies,
     closeShareSheet,
     startDownload,
-    openDialog,
     showToast,
     setActiveTab,
   } = useRasidStore();
 
   const [updatingEngine, setUpdatingEngine] = useState(false);
+  const [downloadStarted, setDownloadStarted] = useState(false);
 
   const [mode, setMode] = useState<SheetMode>('video');
   const [selectedFormatId, setSelectedFormatId] = useState<string>('');
@@ -52,6 +66,7 @@ export const ShareSheet: React.FC = () => {
     setEditorSafe(settings.editorSafeDefault);
     setDualWriteLyrics(settings.dualWriteLyricsDefault);
     setSequentialNaming(settings.sequentialCarouselNaming);
+    setDownloadStarted(false);
 
     if (activeAnalysis.mediaType === 'carousel' && activeAnalysis.slides?.length) {
       setMode('carousel');
@@ -131,19 +146,6 @@ export const ShareSheet: React.FC = () => {
     return fmt?.estimatedBytes ?? 0;
   }, [activeAnalysis, mode, selectedFormatId, selectedSlideIds, visibleFormats]);
 
-  const targetDirPreview = useMemo(() => {
-    if (!activeAnalysis) return settings.downloadPath;
-    const kind =
-      mode === 'carousel' ? 'carousel' : mode === 'audio' || mode === 'subtitle' ? 'audio' : 'video';
-    return buildTargetPath(settings.downloadPath, kind, settings.autoSubfolders);
-  }, [activeAnalysis, mode, settings.autoSubfolders, settings.downloadPath]);
-
-  const handleDragEnd = (_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-    if (info.offset.y > 110 || info.velocity.y > 500) {
-      closeShareSheet();
-    }
-  };
-
   const handleSwitchMode = (next: SheetMode) => {
     setMode(next);
     if (next === 'video') {
@@ -168,46 +170,47 @@ export const ShareSheet: React.FC = () => {
     if (!activeAnalysis) return;
     if (mode === 'carousel' && selectedSlideIds.size === 0) return;
 
-    await startDownload({
-      analysis: activeAnalysis,
-      mode,
-      formatId: selectedFormatId || visibleFormats[0]?.id,
-      selectedSlideIds: mode === 'carousel' ? Array.from(selectedSlideIds) : undefined,
-      subtitleLang: activeSubtitle?.lang,
-      editorSafe,
-      dualWriteLyrics,
-      sequentialNaming,
-      targetDirectory: settings.downloadPath,
-    });
+    const ok = await startDownload(
+      {
+        analysis: activeAnalysis,
+        mode,
+        formatId: selectedFormatId || visibleFormats[0]?.id,
+        selectedSlideIds: mode === 'carousel' ? Array.from(selectedSlideIds) : undefined,
+        subtitleLang: activeSubtitle?.lang,
+        editorSafe,
+        dualWriteLyrics,
+        sequentialNaming,
+        targetDirectory: settings.downloadPath,
+      },
+      { keepSheetOpen: true }
+    );
+    if (ok) {
+      setDownloadStarted(true);
+    }
   };
 
   return (
     <AnimatePresence>
       {activeAnalysis && (
         <>
-          {/* Backdrop dim (z-100) */}
+          {/* Backdrop dim (z-100) — non-dismissable; ONLY × closes the popup */}
           <motion.div
             key="share-sheet-backdrop"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            onClick={closeShareSheet}
+            transition={{ duration: 0.16 }}
             className="fixed inset-0 z-[100]"
             style={{ backgroundColor: 'var(--scrim)' }}
           />
 
-          {/* Floating Share Sheet (z-110) */}
+          {/* Floating Share Sheet (z-110) — no drag-to-dismiss */}
           <motion.div
             key="share-sheet-panel"
             initial={{ y: '100%' }}
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
-            transition={{ type: 'spring', stiffness: 380, damping: 34 }}
-            drag="y"
-            dragConstraints={{ top: 0, bottom: 0 }}
-            dragElastic={{ top: 0, bottom: 0.45 }}
-            onDragEnd={handleDragEnd}
+            transition={{ duration: 0.18, ease: [0.32, 0.72, 0, 1] }}
             className="fixed bottom-0 inset-x-0 z-[110] mx-auto max-w-2xl rounded-t-3xl max-h-[88vh] flex flex-col overflow-hidden"
             style={{
               backgroundColor: 'var(--card)',
@@ -217,30 +220,23 @@ export const ShareSheet: React.FC = () => {
             aria-modal="true"
             aria-labelledby="share-sheet-title"
           >
-            {/* Grab Handle */}
-            <div className="pt-3 pb-1.5 flex items-center justify-center shrink-0 cursor-grab active:cursor-grabbing">
-              <div
-                className="w-11 h-1.5 rounded-full"
-                style={{ backgroundColor: 'var(--border-strong)' }}
-              />
-            </div>
-
             {/* Header */}
-            <div className="px-5 pb-3.5 flex items-start gap-3 shrink-0">
+            <div className="px-5 pt-4 pb-3.5 flex items-start gap-3 shrink-0">
               {activeAnalysis.thumbnailUrl ? (
                 <img
                   src={activeAnalysis.thumbnailUrl}
                   alt={activeAnalysis.title}
-                  className="w-[70px] h-[70px] rounded-2xl object-cover shrink-0"
+                  className="w-[64px] h-[64px] rounded-2xl object-cover shrink-0"
                   style={{ border: '1px solid var(--border)' }}
                 />
               ) : (
-                <MediaThumb theme={activeAnalysis.thumbTheme} className="w-[70px] h-[70px]" />
+                <MediaThumb theme={activeAnalysis.thumbTheme} className="w-[64px] h-[64px]" />
               )}
-              <div className="flex-1 min-w-0">
+              <div className="flex-1 min-w-0 px-1">
                 <h2
                   id="share-sheet-title"
-                  className="text-[15px] font-bold leading-snug line-clamp-2"
+                  dir={activeAnalysis.title.startsWith('http') ? 'ltr' : undefined}
+                  className="text-[14.5px] font-bold leading-snug line-clamp-2 text-start"
                   style={{ color: 'var(--text)' }}
                 >
                   {activeAnalysis.title}
@@ -275,14 +271,15 @@ export const ShareSheet: React.FC = () => {
               <button
                 type="button"
                 onClick={closeShareSheet}
-                className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center shrink-0 cursor-pointer"
+                className="min-w-[48px] min-h-[48px] rounded-2xl flex items-center justify-center shrink-0 cursor-pointer"
                 style={{
-                  color: 'var(--text-secondary)',
+                  color: 'var(--text)',
                   backgroundColor: 'var(--card-hover)',
+                  border: '1px solid var(--border)',
                 }}
                 aria-label={t.dialogs.close}
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
 
@@ -332,6 +329,31 @@ export const ShareSheet: React.FC = () => {
                     </div>
                   </div>
                 </div>
+                {isAuthOrRateLimitError(activeAnalysis.analysisError) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetPlatform: CookiePlatform =
+                        activeAnalysis.platform === 'instagram'
+                          ? 'instagram'
+                          : activeAnalysis.platform === 'facebook'
+                          ? 'facebook'
+                          : 'youtube';
+                      void connectCookies(targetPlatform).then((ok) => {
+                        if (ok) {
+                          void analyzeAndOpenSheet(activeAnalysis.sourceUrl);
+                        }
+                      });
+                    }}
+                    className="w-full min-h-[42px] px-3 rounded-xl flex items-center justify-center gap-1.5 text-[13px] font-bold cursor-pointer"
+                    style={{ backgroundColor: '#E5BC8A', color: '#1A140F' }}
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    <span>
+                      {isRTL ? 'تسجيل دخول محلي لحل المشكلة' : 'Local sign-in to fix'}
+                    </span>
+                  </button>
+                )}
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -611,41 +633,6 @@ export const ShareSheet: React.FC = () => {
                     })}
                   </div>
 
-                  {/* Editor-Safe H.264 + AAC toggle for video */}
-                  {mode === 'video' && (
-                    <button
-                      type="button"
-                      onClick={() => setEditorSafe((v) => !v)}
-                      className="w-full rounded-xl p-3.5 flex items-center justify-between gap-3 text-start cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--bg-elevated)',
-                        border: '1px solid var(--border)',
-                      }}
-                      aria-pressed={editorSafe}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
-                          {t.shareSheet.editorSafeToggle}
-                        </div>
-                        <div className="text-[11.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                          {t.shareSheet.editorSafeHint}
-                        </div>
-                      </div>
-                      <span
-                        className="w-11 h-6 rounded-full p-0.5 shrink-0 flex items-center transition-colors"
-                        style={{
-                          backgroundColor: editorSafe ? 'var(--accent)' : 'var(--border-strong)',
-                          justifyContent: editorSafe ? 'flex-end' : 'flex-start',
-                        }}
-                      >
-                        <span
-                          className="w-5 h-5 rounded-full"
-                          style={{ backgroundColor: editorSafe ? 'var(--accent-ink)' : '#FAF6F0' }}
-                        />
-                      </span>
-                    </button>
-                  )}
-
                   {/* Dual-Write MADA lyrics toggle for audio / music */}
                   {mode === 'audio' && (
                     <button
@@ -805,33 +792,6 @@ export const ShareSheet: React.FC = () => {
                 </div>
               )}
 
-              {/* Target Folder Preview */}
-              <div
-                className="rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2"
-                style={{
-                  backgroundColor: 'var(--bg-elevated)',
-                  border: '1px solid var(--border)',
-                }}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <FolderOpen className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
-                  <span
-                    dir="ltr"
-                    className="text-[11.5px] font-mono-tech truncate"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    {targetDirPreview}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => openDialog({ type: 'dirPicker' })}
-                  className="text-[12px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
-                  style={{ color: 'var(--accent)' }}
-                >
-                  [{t.shareSheet.changeFolder}]
-                </button>
-              </div>
             </div>
 
             {/* Pinned Primary CTA (#E5BC8A solid sand with #1A140F espresso ink) */}
@@ -845,6 +805,7 @@ export const ShareSheet: React.FC = () => {
               <button
                 type="button"
                 disabled={
+                  downloadStarted ||
                   Boolean(activeAnalysis.isLoading) ||
                   Boolean(activeAnalysis.analysisError) ||
                   (mode === 'carousel'
@@ -852,15 +813,19 @@ export const ShareSheet: React.FC = () => {
                     : activeAnalysis.formats.length === 0)
                 }
                 onClick={handleConfirmDownload}
-                className="w-full min-h-[52px] rounded-2xl px-4 flex items-center justify-center gap-2.5 text-[15px] font-bold transition-transform active:scale-[0.985] disabled:opacity-45 cursor-pointer"
+                className="w-full min-h-[52px] rounded-2xl px-4 flex items-center justify-center gap-2.5 text-[15px] font-bold transition-transform active:scale-[0.985] disabled:opacity-60 cursor-pointer"
                 style={{
                   backgroundColor: '#E5BC8A',
                   color: '#1A140F',
                 }}
               >
-                <Download className="w-5 h-5" />
+                {downloadStarted ? <Check className="w-5 h-5" /> : <Download className="w-5 h-5" />}
                 <span>
-                  {activeAnalysis.isLoading
+                  {downloadStarted
+                    ? isRTL
+                      ? 'تم بدء التحميل ✓'
+                      : 'Download started ✓'
+                    : activeAnalysis.isLoading
                     ? isRTL
                       ? 'جارٍ التحضير…'
                       : 'Preparing…'
@@ -868,7 +833,7 @@ export const ShareSheet: React.FC = () => {
                     ? t.shareSheet.downloadSlides(selectedSlideIds.size)
                     : t.shareSheet.downloadNow}
                 </span>
-                {!activeAnalysis.isLoading && !activeAnalysis.analysisError && (
+                {!downloadStarted && !activeAnalysis.isLoading && !activeAnalysis.analysisError && (
                   <span dir="ltr" className="text-[12.5px] font-mono-tech tabular-nums opacity-80">
                     ·{' '}
                     {totalSelectedBytes > 0
